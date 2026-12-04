@@ -376,7 +376,7 @@ function seedDemo() {
       { id: 'G-D2', local_id: 'L-D2', nome: 'Grupo só com contagem', dia: d, hora_inicio: `${pad2(Math.min(hh + 1, 22))}:00`, duracao_min: 60, professor_id: 'PR-DEMO', com_lista: 'nao', ativo: 'sim' },
       { id: 'G-D3', local_id: 'L-D1', nome: 'Turma de outra pessoa', dia: d, hora_inicio: `${pad2(Math.min(hh + 2, 22))}:00`, duracao_min: 60, professor_id: 'PR-OUTRO', com_lista: 'sim', ativo: 'sim' }
     ],
-    professores: [{ id: 'PR-DEMO', nome: 'Professor Demo', email: 'demo@exemplo.pt', papel: 'gestor', assinatura: '', valor_aula: 10 }, { id: 'PR-OUTRO', nome: 'Colega Exemplo', email: 'colega@exemplo.pt', papel: 'professor', assinatura: '', valor_aula: 10 }],
+    professores: [{ id: 'PR-DEMO', nome: 'Professor Demo', email: 'demo@exemplo.pt', papel: 'gestor', financeiro: 'sim', assinatura: '', valor_aula: 10 }, { id: 'PR-OUTRO', nome: 'Colega Exemplo', email: 'colega@exemplo.pt', papel: 'professor', assinatura: '', valor_aula: 10 }],
     alunos: nomes.map(([n, g], i) => ({ id: 'A-D' + (i + 1), nome: n, genero: g, grupo_id: i < 10 ? '' : 'G-D3', local_id: 'L-D1', contacto: '', data_nascimento: i === 0 ? '1950-' + shift(2).slice(5) : i === 3 ? '1948-' + shift(-3).slice(5) : '', foto_mini: '', ativo: 'sim', crianca: 'nao', rgpd_estado: i % 4 === 1 ? '' : 'assinado', rgpd_data: i % 4 === 1 ? '' : shift(-30) })),
     aulas: [], atrib: [], semAulas: []
   };
@@ -509,6 +509,30 @@ const API = {
     if (IS_GS) return gs('apiEliminarCascata', tab, id, confirmar, texto);
     return { ok: true, nome: '', resumo: {} };
   },
+  async finResumo() {
+    if (IS_GS) return gs('apiFinResumo');
+    const F = DEMO.fin = DEMO.fin || { apoios: [], faturas: [] };
+    return { ok: true, projetos: DEMO.projetos.map(p => ({ id: p.id, nome: p.nome, apoio: F.apoios.find(a => a.projeto_id === p.id) || null, faturas: F.faturas.filter(f => f.projeto_id === p.id) })) };
+  },
+  async finGet(projId) {
+    if (IS_GS) return gs('apiFinGet', projId);
+    const F = DEMO.fin = DEMO.fin || { apoios: [], faturas: [] };
+    return { ok: true, apoio: F.apoios.find(a => a.projeto_id === projId) || null, faturas: F.faturas.filter(f => f.projeto_id === projId) };
+  },
+  async finSave(tipo, o) {
+    if (IS_GS) return gs('apiFinSave', tipo, o);
+    const F = DEMO.fin = DEMO.fin || { apoios: [], faturas: [] };
+    if (tipo === 'apoio') { const a = F.apoios.find(x => x.projeto_id === o.projeto_id); if (a) Object.assign(a, o); else F.apoios.push(Object.assign({ id: 'AP-' + Date.now().toString(36) }, o)); }
+    else {
+      if (o.n_fatura && F.faturas.some(x => x.id !== o.id && x.tipo === o.tipo && String(x.n_fatura).trim().toLowerCase() === String(o.n_fatura).trim().toLowerCase())) throw Object.assign(new Error('Já existe uma fatura com esse número.'), { server: true });
+      const f = o.id && F.faturas.find(x => x.id === o.id); if (f) Object.assign(f, o); else F.faturas.push(Object.assign({ id: 'FT-' + Date.now().toString(36), estado: '' }, o));
+    }
+    await kv.set('demo', DEMO); return { ok: true };
+  },
+  async finDel(tipo, id) {
+    if (IS_GS) return gs('apiFinDel', tipo, id);
+    const F = DEMO.fin = DEMO.fin || { apoios: [], faturas: [] }; F.faturas = F.faturas.filter(f => f.id !== id); await kv.set('demo', DEMO); return { ok: true };
+  },
   async painelProjetos() {
     if (IS_GS) return gs('apiPainelProjetos');
     return { ok: true, projetos: [] };
@@ -628,6 +652,7 @@ const projById = id => S.d.projetos.find(p => p.id === id);
 const profById = id => S.d.professores.find(p => p.id === id);
 const alunoById = id => S.d.alunos.find(a => a.id === id) || (S.flow && (S.flow.novos.find(a => a.id === id) || (S.flow.visitas || []).find(a => a.id === id) || (S.temp[S.flow.g.id] || []).find(a => a.id === id)));
 const isGestor = () => !!(S.me && S.me.papel === 'gestor');
+const isFin = () => !!(isGestor() && S.me.financeiro === 'sim');
 const isFunc = () => !!(S.me && S.me.papel === 'funcionario');
 const effProf = (g, date) => { const a = S.d.atrib.find(x => x.grupo_id === g.id && String(x.data) === date); return a ? a.professor_id : g.professor_id; };
 const interrupFor = (gid, date) => { const g = S.d.grupos.find(z => z.id === gid); if (!g) return null; const pid = (localById(g.local_id) || {}).projeto_id; return (S.d.calend || []).find(x => x.tipo === 'interrupcao' && x.projeto_id === pid && (!x.local_id || x.local_id === g.local_id) && String(x.data_ini) <= date && date <= String(x.data_fim)) || null; };
@@ -2086,6 +2111,7 @@ const GE = {
       { k: 'papel', l: 'Função', type: 'select', opts: () => [['professor', 'Professor'], ['gestor', 'Gestor'], ['funcionario', 'Funcionário da instituição']], def: 'professor' },
       { k: 'locais', l: 'Local (só para funcionários)', type: 'select', opts: () => [['', '—'], ...S.d.locais.map(l => [l.id, l.nome + ' · ' + ((projById(l.projeto_id) || {}).nome || '')])], def: '', help: 'O funcionário só vê e assina as aulas deste local.' },
       { k: 'valor_aula', l: 'Valor por aula (€)', type: 'number', help: 'Vazio = valor padrão.' },
+      { k: 'financeiro', l: 'Acesso ao Financeiro?', type: 'select', opts: SIMNAO, def: 'nao', help: 'Só conta para gestores. Quem tiver «Sim» vê e regista as faturas dos projetos (Gestão → Projetos → 💶 Financeiro).' },
       { k: 'ativo', l: 'Ativo?', type: 'select', opts: SIMNAO, def: 'sim', help: 'Inativo: deixa de poder entrar. Não se apaga nada.' }]
   },
   projetos: {
@@ -2425,6 +2451,165 @@ function fotosPublicadasModal(projId) {
   }
   load(false);
 }
+/* =====================================================================
+   FINANCEIRO (v2.59) — só gestores com acesso «Financeiro»
+   Faturas da SGArtes à Junta (tipo 'junta') e da SoDance à SGArtes (tipo 'sodance')
+   ===================================================================== */
+const FIN_TIPOS = { junta: 'À Junta', sodance: 'Da SoDance' };
+const finEur = v => (Math.round((Number(v) || 0) * 100) / 100).toLocaleString('pt-PT', { minimumFractionDigits: 2, maximumFractionDigits: 2, useGrouping: 'always' }) + ' €';
+const finDm = d => d ? String(d).slice(0, 10).split('-').reverse().join('/') : '—';
+function finEstado(f) {
+  if (f.estado === 'anulada') return { t: 'Anulada', c: '#8a8f98', bg: '#eef0f2' };
+  const tr = !!f.data_transferencia, rc = !!f.n_recibo;
+  if (tr && rc) {
+    if (f.valor_recibo !== '' && f.valor_recibo !== undefined && Math.round((Number(f.valor_recibo) - Number(f.valor_fatura)) * 100) !== 0) return { t: 'Recibo ≠ fatura', c: '#a32d2d', bg: '#fcebeb' };
+    return { t: 'Concluída', c: '#2e7d4f', bg: '#e3f3e8' };
+  }
+  if (tr) return { t: 'Falta recibo', c: '#a32d2d', bg: '#fcebeb' };
+  return { t: f.tipo === 'sodance' ? 'Por pagar' : 'Por receber', c: '#854f0b', bg: '#faeeda' };
+}
+function finTotais(fat, apoio) {
+  const v = fat.filter(f => f.estado !== 'anulada'), sum = (arr, k) => arr.reduce((a, f) => a + (Number(f[k]) || 0), 0);
+  const J = v.filter(f => f.tipo === 'junta'), D = v.filter(f => f.tipo === 'sodance');
+  const t = {
+    apoio: Number(apoio) || 0,
+    faturado: sum(J, 'valor_fatura'), recebido: sum(J.filter(f => f.data_transferencia), 'valor_fatura'),
+    sodance: sum(D, 'valor_fatura'), pago: sum(D.filter(f => f.data_transferencia), 'valor_fatura'),
+    semRecibo: v.filter(f => f.data_transferencia && !f.n_recibo).length,
+    difRecibo: v.filter(f => finEstado(f).t === 'Recibo ≠ fatura').length,
+    atrasadas: J.filter(f => !f.data_transferencia && f.data_fatura && (Date.now() - new Date(String(f.data_fatura).slice(0, 10) + 'T12:00:00').getTime()) > 30 * 864e5).length
+  };
+  t.porReceber = t.faturado - t.recebido; t.porPagar = t.sodance - t.pago; t.saldo = t.recebido - t.pago;
+  t.avisos = [];
+  if (t.apoio > 0 && t.faturado > t.apoio + 0.004) t.avisos.push('Faturado à Junta acima do apoio (' + finEur(t.faturado - t.apoio) + ' a mais)');
+  if (t.semRecibo) t.avisos.push(t.semRecibo + ' fatura(s) com transferência mas sem recibo');
+  if (t.difRecibo) t.avisos.push(t.difRecibo + ' recibo(s) com valor diferente da fatura');
+  if (t.atrasadas) t.avisos.push(t.atrasadas + ' fatura(s) à Junta sem transferência há mais de 30 dias');
+  return t;
+}
+function finMetric(label, val, sub, cor) {
+  return h('div', { style: 'background:#f6f4f1;border-radius:12px;padding:10px 12px' },
+    h('div', { class: 'mut', style: 'font-size:13px' }, label),
+    h('div', { style: 'font-size:19px;font-weight:800' + (cor ? ';color:' + cor : '') }, val),
+    sub ? h('div', { class: 'mut', style: 'font-size:12px' }, sub) : null);
+}
+function finProjetosModal() {
+  const box = h('div', {}, h('p', { class: 'mut' }, 'A carregar…'));
+  openSheet('💶 Financeiro', box);
+  API.finResumo().then(r => {
+    box.textContent = '';
+    const ps = (r && r.projetos) || [];
+    if (!ps.length) { box.append(h('p', { class: 'mut' }, 'Ainda não há projetos.')); return; }
+    const T = { faturado: 0, recebido: 0, sodance: 0, pago: 0 };
+    ps.forEach(p => { const t = finTotais(p.faturas || [], p.apoio && p.apoio.valor_apoio); Object.keys(T).forEach(k => T[k] += t[k]); p._t = t; });
+    box.append(h('div', { style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:14px' },
+      finMetric('Recebido das Juntas', finEur(T.recebido), 'por receber ' + finEur(T.faturado - T.recebido)),
+      finMetric('Pago à SoDance', finEur(T.pago), 'por pagar ' + finEur(T.sodance - T.pago))));
+    ps.forEach(p => {
+      const t = p._t;
+      box.append(h('button', { class: 'card', style: 'display:block;width:100%;text-align:left;cursor:pointer;border:0;font:inherit', onclick: () => finProjetoModal(p.id, p.nome) },
+        h('b', {}, p.nome),
+        h('div', { class: 'mut cap' }, (t.apoio ? 'Apoio ' + finEur(t.apoio) + ' · ' : '') + 'faturado ' + finEur(t.faturado) + ' · recebido ' + finEur(t.recebido)),
+        t.sodance ? h('div', { class: 'mut cap' }, 'SoDance ' + finEur(t.sodance) + ' · pago ' + finEur(t.pago)) : null,
+        t.avisos.length ? h('div', { style: 'color:#a32d2d;font-size:13px;font-weight:700;margin-top:4px' }, '⚠ ' + t.avisos.length + ' aviso(s)') : null));
+    });
+  }).catch(e => { box.textContent = ''; box.append(h('p', { class: 'mut' }, e.server ? e.message : 'Sem ligação.')); });
+}
+function finProjetoModal(projId, nome) {
+  const st = { tipo: 'junta', d: null };
+  const box = h('div', {}, h('p', { class: 'mut' }, 'A carregar…'));
+  openSheet('💶 ' + (nome || 'Financeiro'), box);
+  const load = () => API.finGet(projId).then(r => { st.d = r; draw(); }).catch(e => { box.textContent = ''; box.append(h('p', { class: 'mut' }, e.server ? e.message : 'Sem ligação.')); });
+  function draw() {
+    box.textContent = '';
+    const fat = st.d.faturas || [], ap = st.d.apoio || {}, t = finTotais(fat, ap.valor_apoio);
+    box.append(h('div', { style: 'display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-bottom:10px' },
+      finMetric('Faturado à Junta', finEur(t.faturado), t.apoio ? Math.round(100 * t.faturado / t.apoio) + '% do apoio de ' + finEur(t.apoio) : 'apoio por definir'),
+      finMetric('Por receber', finEur(t.porReceber), 'recebido ' + finEur(t.recebido), t.porReceber > 0 ? '#854f0b' : ''),
+      finMetric('Faturas SoDance', finEur(t.sodance), 'pago ' + finEur(t.pago) + (t.porPagar > 0 ? ' · por pagar ' + finEur(t.porPagar) : '')),
+      finMetric('Saldo', finEur(t.saldo), 'recebido − pago à SoDance', t.saldo < 0 ? '#a32d2d' : '#2e7d4f')));
+    t.avisos.forEach(a => box.append(h('div', { style: 'background:#faeeda;color:#854f0b;border-radius:10px;padding:8px 12px;margin-bottom:6px;font-size:14px' }, '⚠ ' + a)));
+    box.append(h('button', { class: 'btn ghost small', style: 'margin:6px 0 12px', onclick: () => finApoioForm(projId, ap, load) }, ap.valor_apoio ? '✏️ Apoio: ' + (ap.entidade || 'entidade') + ' · ' + finEur(ap.valor_apoio) : '＋ Definir o valor do apoio'));
+    box.append(h('div', { class: 'seg', style: 'display:flex;gap:6px;margin-bottom:10px' }, ...Object.keys(FIN_TIPOS).map(k =>
+      h('button', { class: st.tipo === k ? 'on' : '', style: 'flex:1;min-height:44px', onclick: () => { st.tipo = k; draw(); } }, FIN_TIPOS[k] + ' (' + fat.filter(f => f.tipo === k && f.estado !== 'anulada').length + ')'))));
+    const lista = fat.filter(f => f.tipo === st.tipo).sort((a, b) => String(b.data_fatura).localeCompare(String(a.data_fatura)));
+    if (!lista.length) box.append(h('p', { class: 'mut' }, st.tipo === 'junta' ? 'Ainda não há faturas à Junta.' : 'Ainda não há faturas da SoDance.'));
+    lista.forEach(f => {
+      const e = finEstado(f);
+      box.append(h('button', { class: 'card', style: 'display:block;width:100%;text-align:left;cursor:pointer;border:0;font:inherit;padding:12px 14px' + (f.estado === 'anulada' ? ';opacity:.6' : ''), onclick: () => finFaturaForm(projId, f.tipo, f, load) },
+        h('div', { style: 'display:flex;justify-content:space-between;gap:8px;align-items:center' },
+          h('b', {}, (f.n_fatura || 's/ nº') + ' · ' + finEur(f.valor_fatura)),
+          h('span', { style: `background:${e.bg};color:${e.c};border-radius:8px;padding:2px 9px;font-size:13px;font-weight:700;white-space:nowrap` }, e.t)),
+        h('div', { class: 'mut', style: 'font-size:13px;margin-top:3px' },
+          'Fatura ' + finDm(f.data_fatura) + ' · transferência ' + finDm(f.data_transferencia) + ' · ' + (f.n_recibo ? 'recibo ' + f.n_recibo + ' (' + finDm(f.data_recibo) + (f.valor_recibo !== '' && f.valor_recibo !== undefined ? ', ' + finEur(f.valor_recibo) : '') + ')' : 'sem recibo'))));
+    });
+    box.append(h('button', { class: 'btn primary', style: 'margin-top:8px', onclick: () => finFaturaForm(projId, st.tipo, null, load) }, '＋ Nova fatura ' + (st.tipo === 'junta' ? 'à Junta' : 'da SoDance')));
+    box.append(h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: () => finExportCsv(nome, fat) }, '⬇️ Exportar (CSV para Excel)'));
+  }
+  load();
+}
+function finCampo(l, el, help) { return h('label', { style: 'display:block;margin:0 0 12px' }, h('b', { style: 'display:block;margin-bottom:4px' }, l), el, help ? h('span', { class: 'mut', style: 'display:block;font-size:13px;margin-top:3px' }, help) : null); }
+function finApoioForm(projId, ap, done) {
+  const ent = h('input', { class: 'in', value: ap.entidade || '' }), val = h('input', { class: 'in', type: 'number', step: '0.01', min: '0', value: ap.valor_apoio || '' }), notas = h('textarea', { class: 'in' }); notas.value = ap.notas || '';
+  const err = h('p', { style: 'color:#c0392b;font-weight:700' });
+  const s = openSheet('Apoio do projeto', finCampo('Entidade (Junta de Freguesia)', ent), finCampo('Valor total do apoio (€)', val, 'Serve para a percentagem faturada e para o aviso quando se fatura a mais.'), finCampo('Notas', notas), err,
+    h('button', { class: 'btn primary', onclick: async ev => {
+      if (val.value !== '' && !(Number(val.value) >= 0)) { err.textContent = 'Escreve o valor em número.'; return; }
+      ev.currentTarget.disabled = true;
+      try { await API.finSave('apoio', { projeto_id: projId, entidade: ent.value.trim(), valor_apoio: val.value, notas: notas.value.trim() }); s.close(); toast('Apoio guardado ✓'); done(); }
+      catch (e) { err.textContent = e.server ? e.message : 'Sem ligação.'; ev.currentTarget && (ev.currentTarget.disabled = false); }
+    } }, 'Guardar'));
+}
+function finFaturaForm(projId, tipo, f, done) {
+  f = f || {};
+  const inp = (k, type) => { const el = h('input', { class: 'in', type: type || 'text' }); if (type === 'number') { el.step = '0.01'; el.min = '0'; } el.value = f[k] !== undefined && f[k] !== null ? String(f[k]).slice(0, type === 'date' ? 10 : 200) : ''; return el; };
+  const I = { n_fatura: inp('n_fatura'), valor_fatura: inp('valor_fatura', 'number'), data_fatura: inp('data_fatura', 'date'), n_recibo: inp('n_recibo'), valor_recibo: inp('valor_recibo', 'number'), data_recibo: inp('data_recibo', 'date'), data_transferencia: inp('data_transferencia', 'date') };
+  const notas = h('textarea', { class: 'in' }); notas.value = f.notas || '';
+  const err = h('p', { style: 'color:#c0392b;font-weight:700' });
+  const quem = tipo === 'junta' ? 'SGArtes → Junta' : 'SoDance → SGArtes';
+  const copia = h('button', { class: 'btn ghost small', type: 'button', style: 'margin:-4px 0 12px', onclick: () => { if (!I.valor_recibo.value) I.valor_recibo.value = I.valor_fatura.value; } }, 'Recibo com o mesmo valor da fatura');
+  const s = openSheet((f.id ? 'Fatura ' : 'Nova fatura ') + quem,
+    h('h2', { style: 'margin-top:0' }, 'Fatura'),
+    finCampo('Nº da fatura', I.n_fatura), finCampo('Valor (€)', I.valor_fatura), finCampo('Data da fatura', I.data_fatura),
+    h('h2', {}, 'Pagamento'),
+    finCampo('Data de transferência', I.data_transferencia, tipo === 'junta' ? 'Dia em que a Junta transferiu o valor.' : 'Dia em que a SGArtes pagou à SoDance.'),
+    h('h2', {}, 'Recibo'),
+    finCampo('Nº do recibo', I.n_recibo), finCampo('Valor do recibo (€)', I.valor_recibo), copia, finCampo('Data do recibo', I.data_recibo),
+    finCampo('Notas', notas), err,
+    h('button', { class: 'btn primary', onclick: async ev => {
+      const o = { tipo, projeto_id: projId, notas: notas.value.trim() };
+      Object.keys(I).forEach(k => o[k] = I[k].value.trim());
+      if (!o.n_fatura) { err.textContent = 'Falta o nº da fatura.'; return; }
+      if (!(Number(o.valor_fatura) > 0)) { err.textContent = 'Falta o valor da fatura.'; return; }
+      if (!o.data_fatura) { err.textContent = 'Falta a data da fatura.'; return; }
+      if (o.data_transferencia && o.data_transferencia < o.data_fatura) { err.textContent = 'A transferência não pode ser antes da fatura.'; return; }
+      if ((o.valor_recibo || o.data_recibo) && !o.n_recibo) { err.textContent = 'Falta o nº do recibo.'; return; }
+      if (f.id) o.id = f.id;
+      ev.currentTarget.disabled = true;
+      try { await API.finSave('fatura', o); s.close(); toast('Fatura guardada ✓'); done(); }
+      catch (e) { err.textContent = e.server ? e.message : 'Sem ligação.'; ev.currentTarget && (ev.currentTarget.disabled = false); }
+    } }, 'Guardar'),
+    f.id ? h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: async () => {
+      const anul = f.estado === 'anulada';
+      if (!await confirmBox(anul ? 'Repor fatura' : 'Anular fatura', anul ? 'A fatura volta a contar nos totais.' : 'A fatura deixa de contar nos totais, mas fica guardada.', anul ? 'Repor' : 'Anular')) return;
+      try { await API.finSave('fatura', { id: f.id, tipo, projeto_id: projId, estado: anul ? '' : 'anulada' }); s.close(); toast(anul ? 'Fatura reposta' : 'Fatura anulada'); done(); }
+      catch (e) { toast(e.server ? e.message : 'Sem ligação.'); }
+    } }, f.estado === 'anulada' ? 'Repor esta fatura' : 'Anular esta fatura') : null,
+    f.id && !f.data_transferencia && !f.n_recibo ? h('button', { class: 'btn ghost', style: 'margin-top:8px;color:#c0392b', onclick: async () => {
+      if (!await confirmBox('Eliminar fatura', 'Elimina de vez esta fatura (só é possível sem transferência nem recibo).', 'Eliminar')) return;
+      try { await API.finDel('fatura', f.id); s.close(); toast('Fatura eliminada'); done(); }
+      catch (e) { toast(e.server ? e.message : 'Sem ligação.'); }
+    } }, 'Eliminar') : null);
+}
+function finExportCsv(nome, fat) {
+  const cols = ['tipo', 'n_fatura', 'valor_fatura', 'data_fatura', 'data_transferencia', 'n_recibo', 'valor_recibo', 'data_recibo', 'estado', 'notas'];
+  const tit = ['Sentido', 'Nº fatura', 'Valor fatura', 'Data fatura', 'Data transferência', 'Nº recibo', 'Valor recibo', 'Data recibo', 'Estado', 'Notas'];
+  const q = v => '"' + String(v === undefined || v === null ? '' : v).replace(/"/g, '""') + '"';
+  const val = (f, k) => k === 'tipo' ? (f.tipo === 'junta' ? 'SGArtes → Junta' : 'SoDance → SGArtes') : k === 'estado' ? finEstado(f).t : /^valor/.test(k) ? String(f[k] === undefined ? '' : f[k]).replace('.', ',') : /^data/.test(k) ? finDm(f[k]).replace('—', '') : f[k];
+  const csv = '﻿' + [tit.map(q).join(';'), ...fat.map(f => cols.map(k => q(val(f, k))).join(';'))].join('\r\n');
+  const a = h('a', { href: URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8' })), download: 'Faturas - ' + String(nome || 'projeto').replace(/[\\/:*?"<>|]/g, '') + '.csv' });
+  document.body.append(a); a.click(); a.remove();
+}
 function painelProjetosModal() {
   const lista = h('div', {}, h('p', { class: 'mut' }, 'A carregar…'));
   const s = openSheet('Painel por projeto', lista);
@@ -2551,6 +2736,7 @@ function viewGestao() {
     h('div', { class: 'seg', style: 'flex-wrap:wrap;margin-bottom:14px' }, ...['professores', 'projetos', 'locais', 'grupos'].map(k => h('button', { class: st.sec === k ? 'on' : '', style: 'min-width:46%;min-height:46px', onclick: () => { st.sec = k; render(); } }, GE[k].titulo))),
     h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => wizardProjeto() }, '✦ Criar projeto passo a passo'),
     st.sec === 'projetos' ? h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => painelProjetosModal() }, '📊 Painel por projeto') : null,
+    st.sec === 'projetos' && isFin() ? h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => finProjetosModal() }, '💶 Financeiro') : null,
     st.sec === 'projetos' ? h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => calendarioHorasModal('') }, '📅 Calendário de horas (todos)') : null,
     st.sec === 'projetos' ? h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => fotosPublicadasModal('') }, '🖼️ Fotos publicadas') : null,
     st.sec === 'locais' ? h('button', { class: 'btn ghost', style: 'margin-bottom:10px', onclick: () => bannersLocaisModal() }, '🖼️ Banners dos locais') : null,
@@ -2966,7 +3152,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.60';
+const BUILD = 'v2.61';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
