@@ -649,6 +649,15 @@ const S = { collapse: {}, pend: 'sem', temp: {}, banners: {}, oth: { date: '' },
 const grupoById = id => S.d.grupos.find(g => g.id === id);
 const localById = id => S.d.locais.find(l => l.id === id);
 const projById = id => S.d.projetos.find(p => p.id === id);
+/* 2.65: o professor só vê, nas listas e pesquisas, os locais onde tem turma ou uma aula atribuída. As substituições («Outras aulas de hoje») continuam a mostrar todas. */
+function meusLocais() {
+  if (!S.me || S.me.papel !== 'professor') return S.d.locais;
+  const dia = n => { const d = new Date(); d.setDate(d.getDate() + n); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+  const de = dia(-60), ate = dia(7), ids = new Set(S.d.grupos.filter(g => g.ativo !== 'nao' && g.professor_id === S.me.id).map(g => g.local_id));
+  S.d.atrib.forEach(x => { if (x.professor_id === S.me.id && String(x.data) >= de && String(x.data) <= ate) { const g = S.d.grupos.find(z => z.id === x.grupo_id); if (g) ids.add(g.local_id); } });
+  return S.d.locais.filter(l => ids.has(l.id));
+}
+function meusProjetos() { if (!S.me || S.me.papel !== 'professor') return S.d.projetos; const ids = new Set(meusLocais().map(l => l.projeto_id)); return S.d.projetos.filter(p => ids.has(p.id)); }
 const profById = id => S.d.professores.find(p => p.id === id);
 const alunoById = id => S.d.alunos.find(a => a.id === id) || (S.flow && (S.flow.novos.find(a => a.id === id) || (S.flow.visitas || []).find(a => a.id === id) || (S.temp[S.flow.g.id] || []).find(a => a.id === id)));
 const isGestor = () => !!(S.me && S.me.papel === 'gestor');
@@ -1400,9 +1409,9 @@ function procuraAluno(paint, list) {
     if (q.length < 2) { res.replaceChildren(); return; }
     const bate = a => limpo(a.nome).includes(q);
     const achados = list.filter(a => f.marks[a.id] !== true && bate(a)).concat(outrosDoLocal().filter(bate)).slice(0, 6);
-    res.replaceChildren(...achados.map(a => h('button', { class: 'namechip', onclick: () => marcar(a) }, '✓ ' + a.nome)),
-      h('button', { class: 'btn ghost small', onclick: () => novoAlunoFlow(paint, nome) }, '＋ Criar «' + nome + '»'),
-      h('button', { class: 'btn ghost small', onclick: () => visitaFlow(paint) }, 'Procurar noutros locais'));
+    res.replaceChildren(...[...achados.map(a => h('button', { class: 'namechip', onclick: () => marcar(a) }, '✓ ' + a.nome)),
+      h('button', { class: 'btn ghost small', onclick: () => novoAlunoFlow(paint, nome) }, `＋ Criar «${nome}»`),
+      S.me.papel === 'professor' ? null : h('button', { class: 'btn ghost small', onclick: () => visitaFlow(paint) }, 'Procurar noutros locais')].filter(Boolean));
   };
   const campo = h('input', { class: 'in', placeholder: '🔎 Chegou alguém? Escreve o nome', value: f.q || '', autocomplete: 'off', style: 'margin-top:10px;min-height:46px', oninput: e => { f.q = e.target.value; pintar(); } });
   pintar();
@@ -1505,8 +1514,9 @@ async function alunosDoProjeto(local) {
 async function visitaFlow(paint) {
   const f = S.flow, lista = h('div', { class: 'card', style: 'padding:6px 14px;max-height:52vh;overflow:auto' }, h('span', { class: 'mut' }, 'A carregar alunos do projeto…'));
   const q = h('input', { class: 'in', placeholder: 'Procurar pelo nome', autocomplete: 'off' });
-  const s = openSheet('Aluno de outra turma', h('p', { class: 'mut cap', style: 'margin-top:0' }, 'Alunos do projeto ' + ((f.proj || {}).nome || '') + '. Fica presente só nesta aula; a ficha do aluno não muda.'), q, h('div', { style: 'height:8px' }), lista);
-  const todos = await alunosDoProjeto(f.local);
+  const s = openSheet('Aluno de outra turma', h('p', { class: 'mut cap', style: 'margin-top:0' }, (S.me.papel === 'professor' ? 'Alunos dos teus locais' : 'Alunos do projeto ' + ((f.proj || {}).nome || '')) + '. Fica presente só nesta aula; a ficha do aluno não muda.'), q, h('div', { style: 'height:8px' }), lista);
+  const doProf = S.me.papel === 'professor', permitidos = new Set(meusLocais().map(l => l.id).concat(f.local.id)); /* 2.65 */
+  const todos = (await alunosDoProjeto(f.local)).filter(a => !doProf || permitidos.has(a.local_id));
   const escolher = a => {
     const mesmo = a.local_id === f.local.id;
     s.box.replaceChildren(s.box.firstChild, h('div', { class: 'row', style: 'margin:4px 0 10px' }, avatar(a), h('div', { class: 'grow' }, h('b', {}, a.nome), h('div', { class: 'mut cap' }, [a.grupo_nome || 'sem turma', a.local_nome].filter(Boolean).join(' · ')))),
@@ -1523,7 +1533,7 @@ async function visitaFlow(paint) {
     const rows = todos.filter(a => !f.order.includes(a.id) && a.grupo_id !== f.g.id && (!t || a.nome.toLowerCase().includes(t)))
       .sort((x, y) => (x.local_id === f.local.id ? 0 : 1) - (y.local_id === f.local.id ? 0 : 1) || byName(x, y)).slice(0, 60);
     lista.replaceChildren(...(rows.length ? rows.map(a => h('button', { class: 'row', style: 'width:100%;background:none;border:0;text-align:left;border-bottom:1px solid var(--line)', onclick: () => escolher(a) },
-      avatar(a), h('div', { class: 'grow' }, h('b', {}, a.nome), h('div', { class: 'mut cap' }, [a.grupo_nome || 'sem turma', a.local_nome].filter(Boolean).join(' · '))))) : [h('p', { class: 'mut' }, t ? 'Nenhum aluno com esse nome no projeto.' : 'Não há outros alunos no projeto.')]));
+      avatar(a), h('div', { class: 'grow' }, h('b', {}, a.nome), h('div', { class: 'mut cap' }, [a.grupo_nome || 'sem turma', a.local_nome].filter(Boolean).join(' · '))))) : [h('p', { class: 'mut' }, t ? 'Nenhum aluno com esse nome.' : 'Não há outros alunos.')]));
   };
   q.addEventListener('input', pintar); pintar(); setTimeout(() => q.focus(), 60);
 }
@@ -1754,7 +1764,7 @@ function alunoModal(a, opt) {
   const fileG = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: pickFoto });
   paintAv(); paintRgpd();
   const kidSeg = h('div', { class: 'seg' }, ...[['nao', 'Adulto'], ['sim', 'Criança (menor)']].map(([v, l]) => h('button', { type: 'button', class: (crianca ? 'sim' : 'nao') === v ? 'on' : '', onclick: e => { crianca = v === 'sim'; [...kidSeg.children].forEach(b => b.classList.remove('on')); e.currentTarget.classList.add('on'); paintAv(); if (!RGPD_OK.includes(d.rgpd_estado)) paintRgpd(); } }, l)));
-  const localSel = localPick(); localSel.value = d.local_id || (S.d.locais[0] || {}).id;
+  const localSel = localPick(); localSel.value = d.local_id || (meusLocais()[0] || {}).id;
   const grupoSel = h('select', { class: 'in' });
   const fillGrupos = () => { grupoSel.replaceChildren(h('option', { value: '' }, 'Sem grupo (aparece em todos os grupos do local)'), ...S.d.grupos.filter(g => g.local_id === localSel.value).map(g => h('option', { value: g.id }, `${DIAS[Number(g.dia)] || ''} ${g.hora_inicio} · ${g.nome || ''}`))); grupoSel.value = d.grupo_id && S.d.grupos.some(g => g.id === d.grupo_id && g.local_id === localSel.value) ? d.grupo_id : ''; };
   localSel.addEventListener('change', () => { d.grupo_id = ''; fillGrupos(); }); fillGrupos();
@@ -2851,8 +2861,8 @@ async function monthData(localId, ym) {
 function viewRegistos() {
   const el = h('div'), st = S.reg;
   if (!st.scope) st.scope = 'local';
-  if (!st.localId) st.localId = (S.d.locais[0] || {}).id || ''; if (!st.projetoId) st.projetoId = (S.d.projetos[0] || {}).id || ''; if (!st.ym) st.ym = today().slice(0, 7);
-  const inScope = () => st.scope === 'local' ? S.d.locais.filter(l => l.id === st.localId) : st.scope === 'projeto' ? S.d.locais.filter(l => l.projeto_id === st.projetoId) : S.d.locais;
+  if (!meusLocais().some(l => l.id === st.localId)) st.localId = (meusLocais()[0] || {}).id || ''; if (!meusProjetos().some(p => p.id === st.projetoId)) st.projetoId = (meusProjetos()[0] || {}).id || ''; if (!st.ym) st.ym = today().slice(0, 7);
+  const inScope = () => st.scope === 'local' ? meusLocais().filter(l => l.id === st.localId) : st.scope === 'projeto' ? meusLocais().filter(l => l.projeto_id === st.projetoId) : meusLocais();
   const scopeLabel = () => st.scope === 'local' ? (localById(st.localId) || {}).nome : st.scope === 'projeto' ? (projLabel(projById(st.projetoId)) + ((projById(st.projetoId) || {}).entidade ? ' · ' + projById(st.projetoId).entidade : '')) : 'Todos os locais';
   const periodLabel = () => st.all ? 'Todo o período' : `${cap(MESES[Number(st.ym.slice(5)) - 1])} ${st.ym.slice(0, 4)}`;
   const again = () => render();
@@ -3082,7 +3092,7 @@ function localPick(o) {
     const paintL = () => {
       const t = norm(q.value), kids = [], g = {};
       if (o.all && !t) kids.push(row('Todos os locais', ''));
-      S.d.locais.forEach(l => { const p = projById(l.projeto_id) || {}; if (t && !norm(l.nome + ' ' + p.entidade + ' ' + p.nome).includes(t)) return; const k = (p.entidade || '') + '|' + (p.nome || ''); (g[k] = g[k] || { p, ls: [] }).ls.push(l); });
+      meusLocais().forEach(l => { const p = projById(l.projeto_id) || {}; if (t && !norm(l.nome + ' ' + p.entidade + ' ' + p.nome).includes(t)) return; const k = (p.entidade || '') + '|' + (p.nome || ''); (g[k] = g[k] || { p, ls: [] }).ls.push(l); });
       Object.keys(g).forEach(k => { const e = g[k]; kids.push(h('div', { style: 'margin:16px 0 0;font-size:12px;font-weight:700;color:#665A53;text-transform:uppercase;letter-spacing:.04em' }, e.p.entidade || 'Sem entidade'), h('div', { class: 'mut', style: 'font-size:12px;margin-bottom:2px' }, projLabel(e.p))); e.ls.forEach(l => kids.push(row(l.nome, l.id))); });
       if (!Object.keys(g).length) kids.push(h('p', { class: 'mut' }, 'Nada encontrado.'));
       list.replaceChildren(...kids);
@@ -3110,7 +3120,7 @@ function projPick(o) {
     const paintL = () => {
       const t = norm(q.value), kids = [], g = {};
       if (o.all && !t) kids.push(row(o.all, '', ''));
-      S.d.projetos.forEach(p => { if (t && !norm(p.nome + ' ' + p.entidade + ' ' + p.programa).includes(t)) return; const k = p.entidade || 'Sem entidade'; (g[k] = g[k] || []).push(p); });
+      meusProjetos().forEach(p => { if (t && !norm(p.nome + ' ' + p.entidade + ' ' + p.programa).includes(t)) return; const k = p.entidade || 'Sem entidade'; (g[k] = g[k] || []).push(p); });
       Object.keys(g).forEach(k => { kids.push(h('div', { style: 'margin:16px 0 0;font-size:12px;font-weight:700;color:#665A53;text-transform:uppercase;letter-spacing:.04em' }, k)); g[k].forEach(p => kids.push(row(p.nome, p.programa, p.id))); });
       if (!Object.keys(g).length) kids.push(h('p', { class: 'mut' }, 'Nada encontrado.'));
       list.replaceChildren(...kids);
@@ -3181,7 +3191,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.64';
+const BUILD = 'v2.65';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
