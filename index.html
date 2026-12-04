@@ -1301,15 +1301,16 @@ function outrosDoLocal() {
     .filter(a => a.ativo !== 'nao' && a.local_id === f.local.id && a.grupo_id && a.grupo_id !== f.g.id && !f.order.includes(a.id)).sort(byName);
 }
 function outrosBox(paint) {
-  const f = S.flow, todos = outrosDoLocal(); if (!todos.length) return null;
-  const chips = h('div', { class: 'namechips' });
-  const pintar = () => { const t = (f.qOutros || '').trim().toLowerCase();
-    chips.replaceChildren(...todos.filter(a => !t || a.nome.toLowerCase().includes(t)).map(a => h('button', { class: 'namechip', onclick: () => { f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.qOutros = ''; paint(); } }, '＋ ' + a.nome))); };
+  const f = S.flow, todos = outrosDoLocal().sort((a, b) => (b.pres || 0) - (a.pres || 0) || byName(a, b)); if (!todos.length) return null;
+  const grelha = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px' });
+  const pintar = () => { const t = (f.qOutros || '').trim().toLowerCase(); /* 2.64: com caras, como na lista da turma */
+    grelha.replaceChildren(...todos.filter(a => !t || a.nome.toLowerCase().includes(t)).map(a => h('button', { type: 'button', style: 'border:3px solid var(--line);background:#fff;border-radius:16px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink)', onclick: () => { f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.qOutros = ''; paint(); toast(firstName(a.nome) + ' presente ✓'); } },
+      avatar(a), h('span', { style: 'text-align:center;line-height:1.2' }, a.nome.split(' ').filter(Boolean).slice(0, 2).join(' ')), semRgpdA(a) ? h('span', { class: 'chip rgpd', style: 'font-size:11px;padding:2px 8px' }, 'RGPD por assinar') : null))); };
   pintar();
   return h('details', { class: 'card', open: (f.verOutros === undefined ? !f.order.length : f.verOutros) ? true : null, ontoggle: e => { f.verOutros = e.target.open; } },
-    h('summary', {}, h('b', {}, 'Outros alunos deste local (' + todos.length + ')')),
+    h('summary', {}, h('b', {}, `Outros alunos deste local (${todos.length})`)),
     h('p', { class: 'mut cap' }, 'Toca em quem veio. Os outros não levam falta.'),
-    h('input', { class: 'in', placeholder: 'Procurar pelo nome', value: f.qOutros || '', oninput: e => { f.qOutros = e.target.value; pintar(); } }), chips);
+    h('input', { class: 'in', placeholder: 'Procurar pelo nome', value: f.qOutros || '', oninput: e => { f.qOutros = e.target.value; pintar(); } }), grelha);
 }
 function deckStudents() {
   const f = S.flow;
@@ -3180,7 +3181,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.63';
+const BUILD = 'v2.64';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
