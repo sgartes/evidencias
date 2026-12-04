@@ -1253,13 +1253,38 @@ async function startFlow(g, data) {
   S.flow = { g, local, proj, data, inicio: g.hora_inicio, dur: Number(g.duracao_min) || 60, subst: g.professor_id !== S.me.id, step: 1, lista: g.com_lista === 'sim',
     marks: {}, order: [], cursor: 0, history: [], homens: 0, mulheres: 0, novos: [], fotos: [], obs: '', resp: '', assinR: null, assinP: null, gps: null, saving: false, later: data < today(), etiq: {}, visitas: [] };
   S.flow.confirmP = false; S.flow.q = '';
+  if (!podeVerLista(g, data)) {
+    S.flow.lista = false; S.flow.semLista = true;
+    toast('Esta aula não te foi atribuída: regista só a contagem de homens e mulheres.');
+  }
   if (S.flow.lista && IS_GS && !isGestor() && g.professor_id !== S.me.id && !S.temp[g.id]) {
     try { S.temp[g.id] = (await API.roster(g.id)).alunos || []; }
-    catch (e) { S.flow.lista = false; toast('Sem rede: não consegui a lista desta turma. Regista só a contagem de homens e mulheres.'); }
+    catch (e) { S.flow.lista = false; S.flow.semLista = true; toast('Sem rede: não consegui a lista desta turma. Regista só a contagem de homens e mulheres.'); }
   }
   S.flow.order = deckStudents().map(a => a.id);
   go('flow');
   if (IS_GS && navigator.geolocation) navigator.geolocation.getCurrentPosition(p => { if (S.flow) S.flow.gps = { lat: p.coords.latitude, lng: p.coords.longitude }; }, () => { }, { timeout: 5000, maximumAge: 60000 });
+}
+/* 2.60: quem tem uma turma no local vê todos os alunos desse local; sem isso, só com a aula atribuída (ou gestor) */
+function podeVerLista(g, data) {
+  return isGestor() || effProf(g, data) === S.me.id || S.d.grupos.some(x => x.local_id === g.local_id && x.ativo !== 'nao' && x.professor_id === S.me.id);
+}
+/* 2.60: alunos de outras turmas do mesmo local. São opcionais: quem não for tocado não leva falta */
+function outrosDoLocal() {
+  const f = S.flow;
+  return S.d.alunos.concat((S.temp[f.g.id] || []).filter(t => !S.d.alunos.some(a => a.id === t.id)))
+    .filter(a => a.ativo !== 'nao' && a.local_id === f.local.id && a.grupo_id && a.grupo_id !== f.g.id && !f.order.includes(a.id)).sort(byName);
+}
+function outrosBox(paint) {
+  const f = S.flow, todos = outrosDoLocal(); if (!todos.length) return null;
+  const chips = h('div', { class: 'namechips' });
+  const pintar = () => { const t = (f.qOutros || '').trim().toLowerCase();
+    chips.replaceChildren(...todos.filter(a => !t || a.nome.toLowerCase().includes(t)).map(a => h('button', { class: 'namechip', onclick: () => { f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.qOutros = ''; paint(); } }, '＋ ' + a.nome))); };
+  pintar();
+  return h('details', { class: 'card', open: (f.verOutros === undefined ? !f.order.length : f.verOutros) ? true : null, ontoggle: e => { f.verOutros = e.target.open; } },
+    h('summary', {}, h('b', {}, 'Outros alunos deste local (' + todos.length + ')')),
+    h('p', { class: 'mut cap' }, 'Toca em quem veio. Os outros não levam falta.'),
+    h('input', { class: 'in', placeholder: 'Procurar pelo nome', value: f.qOutros || '', oninput: e => { f.qOutros = e.target.value; pintar(); } }), chips);
 }
 function deckStudents() {
   const f = S.flow;
@@ -1334,10 +1359,28 @@ function counterUI() {
   const tot = h('b', {}, f.homens + f.mulheres);
   return h('div', {}, mk('Homens', 'homens'), mk('Mulheres', 'mulheres'),
     h('div', { class: 'row-between', style: 'padding:4px 6px;font-size:20px' }, h('span', {}, 'Total'), tot),
-    h('div', { class: 'tools' }, h('button', { class: 'link', onclick: async () => {
+    f.semLista ? null : h('div', { class: 'tools' }, h('button', { class: 'link', onclick: async () => {
       if (!(await confirmBox('Registar por nome', 'Este grupo passa a ter lista de alunos. Podes voltar atrás quando quiseres.', 'Passar a lista'))) return;
       f.lista = true; f.order = deckStudents().map(a => a.id); f.marks = {}; f.history = []; f.cursor = 0; go();
     } }, 'Já temos os nomes? Registar por nome')));
+}
+/* 2.60: um só campo no topo da chamada: marca quem está na lista, junta alunos de outras turmas do local ou cria logo o aluno */
+function procuraAluno(paint, list) {
+  const f = S.flow, res = h('div', { class: 'namechips', style: 'margin-top:6px' });
+  const limpo = t => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().trim();
+  const marcar = a => { if (!f.order.includes(a.id)) f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.q = ''; paint(); toast(firstName(a.nome) + ' presente ✓'); };
+  const pintar = () => {
+    const q = limpo(f.q), nome = (f.q || '').trim();
+    if (q.length < 2) { res.replaceChildren(); return; }
+    const bate = a => limpo(a.nome).includes(q);
+    const achados = list.filter(a => f.marks[a.id] !== true && bate(a)).concat(outrosDoLocal().filter(bate)).slice(0, 6);
+    res.replaceChildren(...achados.map(a => h('button', { class: 'namechip', onclick: () => marcar(a) }, '✓ ' + a.nome)),
+      h('button', { class: 'btn ghost small', onclick: () => novoAlunoFlow(paint, nome) }, '＋ Criar «' + nome + '»'),
+      h('button', { class: 'btn ghost small', onclick: () => visitaFlow(paint) }, 'Procurar noutros locais'));
+  };
+  const campo = h('input', { class: 'in', placeholder: '🔎 Chegou alguém? Escreve o nome', value: f.q || '', autocomplete: 'off', style: 'margin-top:10px;min-height:46px', oninput: e => { f.q = e.target.value; pintar(); } });
+  pintar();
+  return h('div', {}, campo, res);
 }
 function deckUI(paint) {
   const f = S.flow, list = f.order.map(alunoById).filter(Boolean), wrap = h('div');
@@ -1349,6 +1392,7 @@ function deckUI(paint) {
     const resto = list.filter(a => f.marks[a.id] === undefined).map(a => a.id);
     wrap.append(h('div', { class: 'row-between' }, h('span', { class: 'chip' }, `${list.length - c.falta} de ${list.length}`), h('span', { class: 'chip ok' }, `${c.t} presentes · ${c.h} H · ${c.m} M`), rgpdChip(list)),
       h('p', { class: 'mut cap', style: 'margin:8px 0 0' }, 'Toca em quem chegou. No fim, marca os restantes como faltas.'),
+      procuraAluno(paint, list),
       h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px' }, ...list.map(a => {
         const v = f.marks[a.id];
         return h('button', { type: 'button', 'aria-pressed': v === true ? 'true' : 'false', style: `border:3px solid ${v === true ? 'var(--ok)' : v === false ? 'var(--bad-l)' : 'var(--line)'};background:${v === true ? 'var(--ok-l)' : '#fff'};border-radius:16px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink);opacity:${v === false ? '.55' : '1'}`,
@@ -1359,7 +1403,7 @@ function deckUI(paint) {
         resto.length ? h('button', { class: 'btn ghost small', onclick: () => { resto.forEach(id => { f.marks[id] = false; }); f.history.push(resto); paint(); } }, `Os restantes ${resto.length} faltaram`) : null,
         h('button', { class: 'btn ghost small', onclick: () => novoAlunoFlow(paint) }, '＋ Novo aluno'),
         h('button', { class: 'btn ghost small', onclick: () => visitaFlow(paint) }, '＋ De outra turma')),
-      troca);
+      outrosBox(paint), troca);
     return wrap;
   }
   wrap.append(h('div', { class: 'row-between' }, h('span', { class: 'chip' }, `${list.length - c.falta} de ${list.length}`), h('span', { class: 'chip ok' }, `${c.t} presentes · ${c.h} H · ${c.m} M`), rgpdChip(list)));
@@ -1370,15 +1414,9 @@ function deckUI(paint) {
     if (card) { card.style.transition = 'transform .2s'; card.style.transform = `translateX(${val ? 520 : -520}px) rotate(${val ? 18 : -18}deg)`; setTimeout(done, 170); } else done();
   };
   if (!list.length) {
-    wrap.append(h('div', { class: 'card', style: 'text-align:center;margin-top:12px' }, h('p', {}, 'Este grupo ainda não tem alunos.'), h('button', { class: 'btn primary', onclick: () => novoAlunoFlow(paint) }, '＋ Novo aluno'), h('div', { style: 'height:8px' }), h('button', { class: 'btn ghost', onclick: () => visitaFlow(paint) }, '＋ Aluno de outra turma')));
+    wrap.append(procuraAluno(paint, list), h('div', { class: 'card', style: 'text-align:center;margin-top:12px' }, h('p', {}, 'Este grupo ainda não tem alunos.'), h('button', { class: 'btn primary', onclick: () => novoAlunoFlow(paint) }, '＋ Novo aluno'), h('div', { style: 'height:8px' }), h('button', { class: 'btn ghost', onclick: () => visitaFlow(paint) }, '＋ Aluno de outra turma')));
   } else if (cur) {
-    const res = h('div', { class: 'namechips', style: 'margin-top:6px' });
-    const qIn = h('input', { class: 'in', placeholder: '🔎 Chegou alguém? Procura o nome', value: f.q || '', style: 'margin-top:10px;min-height:46px', oninput: e => { f.q = e.target.value; paintRes(); } });
-    const paintRes = () => {
-      const q = (f.q || '').trim().toLowerCase();
-      res.replaceChildren(...(q.length < 2 ? [] : list.filter(a => f.marks[a.id] === undefined && a.nome.toLowerCase().includes(q)).slice(0, 6).map(a => h('button', { class: 'namechip', onclick: () => { f.marks[a.id] = true; f.history.push(a.id); f.q = ''; paint(); } }, '✓ ' + a.nome))));
-    };
-    paintRes(); wrap.append(qIn, res);
+    wrap.append(procuraAluno(paint, list));
     const card = h('div', { class: 'sw', 'data-dir': '' }, avatar(cur, true), h('div', { class: 'nm' }, cur.nome), etiqChip(cur.id), foraChip(cur.id), semRgpdA(cur) ? h('span', { class: 'chip rgpd' }, 'RGPD por assinar') : null, h('div', { class: 'hint' }, '‹ desliza: faltou · veio: desliza ›'));
     attachSwipe(card, v => decide(v, card));
     wrap.append(h('div', { class: 'deck' }, card),
@@ -1390,6 +1428,7 @@ function deckUI(paint) {
       h('div', { class: 'card' }, h('b', {}, `✗ Faltaram (${list.length - c.t})`), h('div', { class: 'namechips' }, chips(false).length ? chips(false) : h('span', { class: 'mut' }, 'Ninguém'))),
       h('p', { class: 'mut cap' }, 'Toca num nome para o mudar de lado.')));
   }
+  const ob = outrosBox(paint); if (ob) wrap.append(ob);
   wrap.append(troca);
   wrap.append(h('div', { class: 'tools' },
     h('button', { class: 'btn ghost small', disabled: f.history.length ? null : true, onclick: () => {
@@ -1635,9 +1674,9 @@ async function renderConvite(tk) {
   refresh();
   corpo.replaceChildren(...partes, erro, enviar, h('p', { class: 'mut', style: 'font-size:15px;margin-top:18px' }, 'SGArtes – Associação Cultural · Para retirar o consentimento, fale com o professor, com a SGArtes ou com o responsável do local.'));
 }
-function novoAlunoFlow(paint) {
+function novoAlunoFlow(paint, nome) {
   const f = S.flow;
-  alunoModal(null, { localId: f.local.id, grupoId: f.g.id, fixed: true, onSave: a => { f.novos.push(a); f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); paint(); toast(`${firstName(a.nome)} adicionado(a) e marcado(a) presente`); } });
+  alunoModal(null, { nome, localId: f.local.id, grupoId: f.g.id, fixed: true, onSave: a => { f.novos.push(a); f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.q = ''; paint(); toast(`${firstName(a.nome)} adicionado(a) e marcado(a) presente`); } });
 }
 
 const RGPD_OK = ['assinado', 'testemunhado', 'digital']; /* 2.49: digital = confirmado pela própria pessoa por link */
@@ -1648,7 +1687,7 @@ function rgpdText(crianca, temFoto) {
 }
 /* janela de aluno (novo ou editar) */
 function alunoModal(a, opt) {
-  const d = Object.assign({ nome: '', genero: '', contacto: '', data_nascimento: '', foto_mini: '', ativo: 'sim', local_id: opt.localId || '', grupo_id: opt.grupoId || '' }, a || {});
+  const d = Object.assign({ nome: opt.nome || '', genero: '', contacto: '', data_nascimento: '', foto_mini: '', ativo: 'sim', local_id: opt.localId || '', grupo_id: opt.grupoId || '' }, a || {});
   let genero = d.genero, foto = d.foto_mini, crianca = d.crianca === 'sim', rgpdSig = null;
   const seeData = !a || isGestor() || isFunc();
   const nome = h('input', { class: 'in', placeholder: 'Nome completo', value: d.nome, autocomplete: 'off' });
@@ -1897,7 +1936,7 @@ async function finish() {
   const payload = {
     idCliente: idc, grupoId: f.g.id, localId: f.local.id, data: f.data, inicio: f.inicio, fim: fromMin(toMin(f.inicio) + f.dur), duracaoMin: f.dur,
     profDeuId: S.me.id, profPrevistoId: f.g.professor_id, substituicao: f.subst ? 'sim' : 'nao', homens: c.h, mulheres: c.m,
-    presencas: f.lista ? f.order.map(id => ({ alunoId: id, presente: f.marks[id] === true, etiqueta: (f.etiq || {})[id] || '' })) : [], novosAlunos: f.novos, listaGrupo: f.lista ? 'sim' : 'nao',
+    presencas: f.lista ? f.order.map(id => ({ alunoId: id, presente: f.marks[id] === true, etiqueta: (f.etiq || {})[id] || '' })) : [], novosAlunos: f.novos, listaGrupo: f.semLista ? f.g.com_lista : f.lista ? 'sim' : 'nao',
     observacoes: f.obs.trim(), fotos: f.fotos.map(p => p.dataUrl), assinaturaResp: f.later ? null : f.assinR, nomeResp: f.later ? '' : f.resp.trim(), assinaturaProf: (needP || f.modoP === 'nova') ? f.assinP : null, gps: f.gps, tipoSessao: f.tipo || 'aula', semPost, rgpdFora: Object.keys(f.rgpdFora || {}).filter(k => f.rgpdFora[k])
   };
   // atualiza já o que a app sabe localmente
@@ -2927,7 +2966,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.58';
+const BUILD = 'v2.60';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
