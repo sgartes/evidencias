@@ -2272,7 +2272,7 @@ function calendarioHorasModal(projId) {
     box.textContent = '';
     const hoje = r.hoje || today();
     const ps = (r.projetos || []).filter(p => st.proj || p.estado === 'ativo');
-    const sel = h('select', { class: 'in', onchange: e => { st.proj = e.target.value; load(); } }, h('option', { value: '' }, 'Todos os projetos ativos'), ...S.d.projetos.map(p => h('option', { value: p.id }, p.nome)));
+    const sel = projPick({ all: 'Todos os projetos ativos', onchange: e => { st.proj = e.target.value; load(); } });
     sel.value = st.proj;
     const area = h('div', {});
     /* resumo */
@@ -2857,7 +2857,7 @@ function viewRegistos() {
   const again = () => render();
   const seg = h('div', { class: 'seg' }, ...[['local', 'Um local'], ['projeto', 'Um projeto'], ['todos', 'Tudo']].map(([v, l]) => h('button', { class: st.scope === v ? 'on' : '', onclick: () => { st.scope = v; again(); } }, l)));
   const sel = st.scope === 'local' ? localPick({ onchange: e => { st.localId = e.target.value; again(); } })
-    : st.scope === 'projeto' ? h('select', { class: 'in', onchange: e => { st.projetoId = e.target.value; again(); } }, ...optsProjetos()) : null;
+    : st.scope === 'projeto' ? projPick({ onchange: e => { st.projetoId = e.target.value; again(); } }) : null;
   if (sel) sel.value = st.scope === 'local' ? st.localId : st.projetoId;
   const label = h('b', { style: 'flex:1;text-align:center;font-size:16px' }, periodLabel()), list = h('div'), actions = h('div');
   const shift = k => { const [y, m] = st.ym.split('-').map(Number); const d = new Date(y, m - 1 + k, 1); st.ym = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}`; again(); };
@@ -3062,7 +3062,6 @@ function ordenaDados() {
   S.d.locais.sort((a, b) => ptCmp(pj(a.projeto_id).entidade, pj(b.projeto_id).entidade) || ptCmp(pj(a.projeto_id).nome, pj(b.projeto_id).nome) || ptCmp(a.nome, b.nome));
 }
 function projLabel(p) { return p ? (p.nome || '') + (p.programa ? ' (' + p.programa + ')' : '') : ''; }
-function optsProjetos() { const g = {}; S.d.projetos.forEach(p => { const k = p.entidade || 'Sem entidade'; (g[k] = g[k] || []).push(p); }); return Object.keys(g).map(k => h('optgroup', { label: k }, ...g[k].map(p => h('option', { value: p.id }, projLabel(p))))); }
 function optsLocais() { const g = {}; S.d.locais.forEach(l => { const p = S.d.projetos.find(x => x.id === l.projeto_id) || {}; const k = (p.entidade ? p.entidade + ' · ' : '') + (p.nome || 'Sem projeto'); (g[k] = g[k] || []).push(l); }); return Object.keys(g).map(k => h('optgroup', { label: k }, ...g[k].map(l => h('option', { value: l.id }, l.nome)))); }
 function localPick(o) {
   o = o || {}; let val = '';
@@ -3088,6 +3087,34 @@ function localPick(o) {
     };
     q.oninput = paintL; paintL();
     sh = openSheet('Escolher local', q, list);
+  };
+  paint(); return btn;
+}
+/* 2.62: escolha de projeto em lista própria (o menu nativo do telemóvel ficava ilegível com nomes longos) */
+function projPick(o) {
+  o = o || {}; let val = '';
+  const norm = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();
+  const sub = 'display:block;font-size:12px;font-weight:400';
+  const btn = h('button', { type: 'button', class: 'in', style: 'text-align:left;cursor:pointer;display:block;width:100%' });
+  const paint = () => {
+    const p = projById(val);
+    btn.replaceChildren(h('b', {}, p ? p.nome : (o.all || 'Escolher projeto')), ...(p ? [h('span', { class: 'mut', style: sub }, [p.entidade, p.programa].filter(Boolean).join(' · '))] : []));
+  };
+  Object.defineProperty(btn, 'value', { get: () => val, set: v => { val = v || ''; paint(); } });
+  btn.onclick = () => {
+    const q = h('input', { class: 'in', type: 'search', placeholder: 'Pesquisar projeto ou entidade' }), list = h('div', {});
+    let sh;
+    const row = (nome, extra, v) => h('button', { type: 'button', style: 'display:block;width:100%;text-align:left;background:' + (v === val ? '#FFF0EA' : 'none') + ';border:0;border-bottom:1px solid #eee;padding:12px 6px;font:inherit;cursor:pointer;color:inherit', onclick: () => { val = v; paint(); sh.close(); if (o.onchange) o.onchange({ target: btn }); } }, h('b', {}, nome), ...(extra ? [h('span', { class: 'mut', style: sub }, extra)] : []));
+    const paintL = () => {
+      const t = norm(q.value), kids = [], g = {};
+      if (o.all && !t) kids.push(row(o.all, '', ''));
+      S.d.projetos.forEach(p => { if (t && !norm(p.nome + ' ' + p.entidade + ' ' + p.programa).includes(t)) return; const k = p.entidade || 'Sem entidade'; (g[k] = g[k] || []).push(p); });
+      Object.keys(g).forEach(k => { kids.push(h('div', { style: 'margin:16px 0 0;font-size:12px;font-weight:700;color:#665A53;text-transform:uppercase;letter-spacing:.04em' }, k)); g[k].forEach(p => kids.push(row(p.nome, p.programa, p.id))); });
+      if (!Object.keys(g).length) kids.push(h('p', { class: 'mut' }, 'Nada encontrado.'));
+      list.replaceChildren(...kids);
+    };
+    q.oninput = paintL; paintL();
+    sh = openSheet('Escolher projeto', q, list);
   };
   paint(); return btn;
 }
@@ -3152,7 +3179,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.61';
+const BUILD = 'v2.62';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
