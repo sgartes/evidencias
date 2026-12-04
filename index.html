@@ -2983,11 +2983,12 @@ async function aulaModal(x, reload) {
     } }, 'Anular esta aula'), ...(gest ? [elimBtn] : []));
 }
 function pagamentosCard(ym) {
-  const box = h('div', { class: 'card', style: 'margin-top:14px' }, h('b', { style: 'font-size:16.5px' }, isGestor() ? 'Pagamentos do mês' : 'O meu pagamento do mês'), h('p', { class: 'mut' }, 'A carregar…'));
+  const cab = () => h('summary', { style: 'cursor:pointer;min-height:32px;line-height:32px' }, h('b', { style: 'font-size:16.5px' }, isGestor() ? 'Pagamentos do mês' : 'O meu pagamento do mês')); /* 2.63: secção fechada */
+  const box = h('details', { class: 'card', style: 'margin-top:14px' }, cab(), h('p', { class: 'mut' }, 'A carregar…'));
   const load = async () => {
-    let r; try { r = await API.pagamentos(ym); } catch (e) { box.replaceChildren(h('b', {}, 'Pagamentos'), h('p', { class: 'mut' }, 'Sem ligação.')); return; }
+    let r; try { r = await API.pagamentos(ym); } catch (e) { box.replaceChildren(cab(), h('p', { class: 'mut' }, 'Sem ligação.')); return; }
     const list = r.pagamentos || [];
-    box.replaceChildren(h('div', { class: 'row-between' }, h('b', { style: 'font-size:16.5px' }, isGestor() ? 'Pagamentos do mês' : 'O meu pagamento do mês'), h('span', { class: 'mut cap' }, 'aulas válidas')),
+    box.replaceChildren(...[cab(), h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'aulas válidas'),
       ...(list.length ? list.map(p => h('details', { class: 'row', style: 'display:block' }, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${p.valor} € = ${p.total} €`)),
         ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`))))
         : [h('p', { class: 'mut' }, 'Sem valores a pagar neste mês.')]),
@@ -3001,7 +3002,7 @@ function pagamentosCard(ym) {
           openSheet('Relatórios gerados', h('a', { class: 'btn primary', href: g.resumoUrl, target: '_blank', rel: 'noopener', style: 'margin-bottom:10px' }, 'Resumo de todas as aulas'), ...g.pagamentos.map(x => h('a', { class: 'btn ghost', href: x.url, target: '_blank', rel: 'noopener', style: 'margin-bottom:8px' }, `Pagamento · ${x.nome} · ${x.total} €`)));
         } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); } finally { e.currentTarget && (e.currentTarget.disabled = false); }
       } }, 'Gerar PDFs: resumo e pagamentos') : null,
-      isGestor() ? h('p', { class: 'mut cap' }, 'Gerados também automaticamente no dia 3 de cada mês, com email para os gestores.') : null);
+      isGestor() ? h('p', { class: 'mut cap' }, 'Gerados também automaticamente no dia 3 de cada mês, com email para os gestores.') : null].filter(Boolean));
   };
   load(); return box;
 }
@@ -3179,7 +3180,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.62';
+const BUILD = 'v2.63';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
