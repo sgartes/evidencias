@@ -109,6 +109,36 @@ label.l{display:block;font-weight:700;margin:16px 0 8px}
 .check{display:flex;align-items:center;gap:12px;width:100%;text-align:left;border:2px solid transparent}
 .check.on{border-color:var(--ok);background:var(--ok-l)}
 .box{width:26px;height:26px;border-radius:8px;border:2px solid var(--line);display:grid;place-items:center;flex:none;background:#fff;font-weight:800;color:var(--ok)}
+.tiles{display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px}
+/* 2.67: tablet e computador — aproveita a largura do ecrã */
+@media (min-width:720px){
+#app{max-width:1180px}
+main{padding:24px 28px 120px}
+main.flow{padding-bottom:32px}
+.top{padding-left:24px;padding-right:24px}
+.nav{max-width:720px}
+.demo{margin:12px 28px 0}
+.ov{align-items:center;padding:24px}
+.sheet{max-width:700px;border-radius:28px;max-height:90vh;padding-bottom:22px}
+.toast{bottom:110px;max-width:560px}
+.vgrid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:18px;align-items:start}
+.vgrid>*{grid-column:1/-1}
+.vgrid>.card{grid-column:auto}
+.vgrid>.btn{justify-self:start;width:auto;min-width:340px}
+.lista{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:28px}
+.lista>.row:last-child{border-bottom:1px solid var(--line)}
+.tiles{grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:14px}
+.tiles>button{font-size:15.5px!important;padding:14px 6px!important;gap:8px!important}
+.tiles .av{width:88px;height:88px;font-size:30px}
+.deck{height:min(56vh,500px);max-width:600px;margin-left:auto;margin-right:auto}
+.decide{max-width:600px;margin:0 auto}
+.av.big{width:220px;height:220px}
+.thumbs{grid-template-columns:repeat(5,1fr)}
+.pad{height:260px}
+.foot .btn.ghost{width:auto;min-width:200px}
+.staff-in{max-width:900px}
+}
+@media (min-width:1180px){.vgrid{grid-template-columns:repeat(3,minmax(0,1fr))}.vgrid>.card.hero{grid-column:span 2}}
 </style>
 </head>
 <body>
@@ -645,7 +675,7 @@ const API = {
 /* =====================================================================
    ESTADO
    ===================================================================== */
-const S = { collapse: {}, pend: 'sem', temp: {}, banners: {}, oth: { date: '' }, sigAll: false, me: null, d: null, tab: 'hoje', view: 'tab', recent: [], queue: [], flow: null, doneId: null, flushing: false, al: { q: '', localId: '' }, reg: { localId: '', ym: '', data: null } };
+const S = { collapse: {}, pend: 'sem', temp: {}, banners: {}, oth: { date: '' }, sigAll: false, me: null, d: null, tab: 'hoje', view: 'tab', recent: [], queue: [], alunosOk: [], flow: null, doneId: null, flushing: false, al: { q: '', localId: '' }, reg: { localId: '', ym: '', data: null } };
 const grupoById = id => S.d.grupos.find(g => g.id === id);
 const localById = id => S.d.locais.find(l => l.id === id);
 const projById = id => S.d.projetos.find(p => p.id === id);
@@ -697,6 +727,8 @@ const OPS = {
 };
 async function sendAula(item, rec) {
   const p = item.payload; p.fotoUrls = p.fotoUrls || [];
+  /* 2.66: alunos da chamada que já chegaram ao servidor pela fila não vão outra vez */
+  if (p.novosAlunos && p.novosAlunos.length) p.novosAlunos = p.novosAlunos.filter(n => !S.alunosOk.includes(n.id));
   const base = `${p.data} ${(localById(p.localId) || {}).nome || ''}`;
   const loc0 = localById(p.localId), proj0 = loc0 ? projById(loc0.projeto_id) : null;
   while (p.fotos && p.fotos.length) { let d0 = p.fotos[0]; try { const bn0 = await bannerFor(loc0, proj0); if (bn0) d0 = await composite(d0, bn0); else p.semBanner = true; } catch (e) { d0 = p.fotos[0]; p.semBanner = true; } const u = await API.uploadFoto(p.idCliente, p.fotoUrls.length, d0, base, p.localId); p.fotoUrls.push(u.url); p.fotos.shift(); await kv.set('queue', S.queue); }
@@ -716,10 +748,17 @@ async function flush(manual) {
     const kind = item.kind || 'aula', rec = S.recent.find(r => r.idCliente === item.idCliente);
     try {
       if (kind === 'aula') await sendAula(item, rec); else await OPS[kind](item.payload);
+      if (kind === 'aluno' && item.payload && item.payload.id) { S.alunosOk = S.alunosOk.filter(x => x !== item.payload.id).concat(item.payload.id).slice(-300); await kv.set('alunosOk', S.alunosOk); }
       S.queue = S.queue.filter(q => q !== item);
     } catch (e) {
       if (kind === 'aula') { if (rec) { rec.erro = e.server ? e.message : ''; rec.estado = e.server ? 'erro' : 'por_enviar'; } }
-      else if (e.server) { S.queue = S.queue.filter(q => q !== item); toast('Não foi possível registar: ' + e.message); }
+      else if (e.server) {
+        S.queue = S.queue.filter(q => q !== item);
+        /* 2.66: um aluno criado na chamada que o servidor recuse aqui segue com a aula, como antes */
+        const id = kind === 'aluno' && item.payload ? item.payload.id : null;
+        const vaiNaAula = id && ((S.flow && S.flow.novos.some(n => n.id === id)) || S.queue.some(q => ((q.payload || {}).novosAlunos || []).some(n => n.id === id)));
+        if (!vaiNaAula) toast('Não foi possível registar: ' + e.message);
+      }
       if (!e.server) break;
     }
   }
@@ -924,7 +963,7 @@ function collapsible(el, key, title, count, kids) {
   if (open) kids.forEach(k => el.append(k));
 }
 function viewHoje() {
-  const date = today(), el = h('div');
+  const date = today(), el = h('div', { class: 'vgrid' });
   el.append(h('h1', {}, `Olá, ${firstName(S.me.nome)}`), h('div', { class: 'mut', style: 'margin-bottom:14px' }, cap(fmtLong(date))));
   const all = todaysGroups(date), mine = all.filter(g => effProf(g, date) === S.me.id), others = all.filter(g => effProf(g, date) !== S.me.id);
   const now = new Date(), nowM = now.getHours() * 60 + now.getMinutes();
@@ -1296,7 +1335,7 @@ async function startFlow(g, data) {
     catch (e) { S.flow.lista = false; S.flow.semLista = true; toast('Sem rede: não consegui a lista desta turma. Regista só a contagem de homens e mulheres.'); }
   }
   S.flow.order = deckStudents().map(a => a.id);
-  go('flow');
+  go('flow'); flowHistIn(); saveDraft(true);
   if (IS_GS && navigator.geolocation) navigator.geolocation.getCurrentPosition(p => { if (S.flow) S.flow.gps = { lat: p.coords.latitude, lng: p.coords.longitude }; }, () => { }, { timeout: 5000, maximumAge: 60000 });
 }
 /* 2.60: quem tem uma turma no local vê todos os alunos desse local; sem isso, só com a aula atribuída (ou gestor) */
@@ -1311,7 +1350,7 @@ function outrosDoLocal() {
 }
 function outrosBox(paint) {
   const f = S.flow, todos = outrosDoLocal().sort((a, b) => (b.pres || 0) - (a.pres || 0) || byName(a, b)); if (!todos.length) return null;
-  const grelha = h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px' });
+  const grelha = h('div', { class: 'tiles' });
   const pintar = () => { const t = (f.qOutros || '').trim().toLowerCase(); /* 2.64: com caras, como na lista da turma */
     grelha.replaceChildren(...todos.filter(a => !t || a.nome.toLowerCase().includes(t)).map(a => h('button', { type: 'button', style: 'border:3px solid var(--line);background:#fff;border-radius:16px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink)', onclick: () => { f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.qOutros = ''; paint(); toast(firstName(a.nome) + ' presente ✓'); } },
       avatar(a), h('span', { style: 'text-align:center;line-height:1.2' }, a.nome.split(' ').filter(Boolean).slice(0, 2).join(' ')), semRgpdA(a) ? h('span', { class: 'chip rgpd', style: 'font-size:11px;padding:2px 8px' }, 'RGPD por assinar') : null))); };
@@ -1328,9 +1367,59 @@ function deckStudents() {
 }
 async function cancelFlow() {
   const f = S.flow; const touched = Object.keys(f.marks).length || f.fotos.length || f.homens || f.mulheres || f.novos.length;
-  if (touched && !(await confirmBox('Cancelar esta aula?', 'O que já preencheste perde-se.', 'Sair sem guardar', 'Continuar'))) return;
-  S.flow = null; go('tab');
+  if (touched && !(await confirmBox('Cancelar esta aula?', (f.gravados || []).length ? 'As marcações e as fotos perdem-se. Os alunos novos já ficaram guardados.' : 'O que já preencheste perde-se.', 'Sair sem guardar', 'Continuar'))) return;
+  S.flow = null; S.rascAluno = null; clearTimeout(draftT); kv.del('flowDraft'); flowHistOut(); go('tab');
 }
+/* ---------- 2.66: a chamada em curso fica guardada no telemóvel ---------- */
+/* Se o telemóvel fechar a app (câmara, outra app, «voltar», atualização), ao abrir pergunta se quer continuar. */
+let draftT = null;
+function saveDraft(now) {
+  clearTimeout(draftT);
+  const run = () => {
+    const f = S.flow; if (!f || f.saving || !S.me) return Promise.resolve();
+    const r = S.rascAluno ? S.rascAluno() : null;
+    return kv.set('flowDraft', { v: 1, quando: Date.now(), me: S.me.id, flow: Object.assign({}, f, { rascAluno: r && (r.nome || r.genero || r.foto_mini) ? r : null }) }).catch(() => { });
+  };
+  if (now) return run();
+  draftT = setTimeout(run, 700); return Promise.resolve();
+}
+['click', 'input', 'change', 'pointerup'].forEach(ev => document.addEventListener(ev, () => { if (S.flow) saveDraft(); }, true));
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden' && S.flow) saveDraft(true); });
+window.addEventListener('pagehide', () => { if (S.flow) saveDraft(true); });
+async function offerDraft() {
+  const dr = await kv.get('flowDraft', null);
+  if (!dr || !dr.flow || S.flow || !S.me || dr.me !== S.me.id || S.view === 'flow') return;
+  const f = dr.flow;
+  const mexeu = Object.keys(f.marks || {}).length || (f.novos || []).length || (f.fotos || []).length || f.homens || f.mulheres || f.assinR || f.rascAluno || (f.obs || '').trim();
+  if (Date.now() - (dr.quando || 0) > 7 * 86400000 || !f.g || !f.local || !mexeu) { await kv.del('flowDraft'); return; }
+  const g = S.d.grupos.find(x => x.id === f.g.id); if (g) f.g = g;
+  const l = localById(f.local.id); if (l) f.local = l;
+  const pj = f.proj && projById(f.proj.id); if (pj) f.proj = pj;
+  const pres = f.lista ? Object.values(f.marks || {}).filter(v => v === true).length : (f.homens || 0) + (f.mulheres || 0);
+  const extra = [pres ? `${pres} presente(s) marcado(s)` : '', (f.novos || []).length ? `${f.novos.length} aluno(s) novo(s)` : '', (f.fotos || []).length ? `${f.fotos.length} foto(s)` : '', f.rascAluno ? `a ficha de ${f.rascAluno.nome || 'um aluno novo'} por guardar` : ''].filter(Boolean).join(', ');
+  const ok = await confirmBox('Tens uma aula por terminar', `${f.local.nome} · ${f.g.nome || ''} · ${fmtShort(f.data)} ${f.inicio}.${extra ? ' Já tinha ' + extra + '.' : ''} Queres continuar onde ficaste?`, 'Continuar', 'Descartar');
+  if (!ok) {
+    if (await confirmBox('Descartar esta aula?', (f.gravados || []).length ? 'As marcações, as fotos e as assinaturas desta aula perdem-se. Os alunos novos já ficaram guardados.' : 'As marcações, as fotos e as assinaturas desta aula perdem-se.', 'Descartar', 'Voltar')) { await kv.del('flowDraft'); return; }
+    return offerDraft();
+  }
+  const r = f.rascAluno; delete f.rascAluno; f.saving = false;
+  S.flow = f; go('flow'); flowHistIn();
+  if (r && f.step === 1) { novoAlunoFlow(() => go(), null, r); toast('Recuperei a ficha do aluno que estavas a criar.'); }
+}
+/* ---------- 2.66: o «voltar» do Android não fecha a app a meio da chamada ---------- */
+function flowHistIn() { try { if (!(history.state && history.state.sgFlow)) history.pushState({ sgFlow: 1 }, ''); } catch (e) { } }
+function flowHistOut() { try { if (history.state && history.state.sgFlow) { S.popIgnore = true; history.back(); } } catch (e) { } }
+window.addEventListener('popstate', () => {
+  if (S.popIgnore) { S.popIgnore = false; return; }
+  if (!S.flow || S.view !== 'flow') return;
+  try { history.pushState({ sgFlow: 1 }, ''); } catch (e) { }
+  const ov = [...document.querySelectorAll('.ov')].pop();
+  if (ov) {
+    if (ov.querySelector('[aria-label="Novo aluno"]')) { toast('Para sair sem guardar o aluno, toca no ✕.'); return; }
+    ov.click(); return;
+  }
+  if (S.flow.step > 1) setStep(S.flow.step - 1); else cancelFlow();
+});
 function counts() {
   const f = S.flow;
   if (!f.lista) return { h: f.homens, m: f.mulheres, t: f.homens + f.mulheres, falta: 0 };
@@ -1428,7 +1517,7 @@ function deckUI(paint) {
     wrap.append(h('div', { class: 'row-between' }, h('span', { class: 'chip' }, `${list.length - c.falta} de ${list.length}`), h('span', { class: 'chip ok' }, `${c.t} presentes · ${c.h} H · ${c.m} M`), rgpdChip(list)),
       h('p', { class: 'mut cap', style: 'margin:8px 0 0' }, 'Toca em quem chegou. No fim, marca os restantes como faltas.'),
       procuraAluno(paint, list),
-      h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fill,minmax(96px,1fr));gap:10px;margin-top:10px' }, ...list.map(a => {
+      h('div', { class: 'tiles' }, ...list.map(a => {
         const v = f.marks[a.id];
         return h('button', { type: 'button', 'aria-pressed': v === true ? 'true' : 'false', style: `border:3px solid ${v === true ? 'var(--ok)' : v === false ? 'var(--bad-l)' : 'var(--line)'};background:${v === true ? 'var(--ok-l)' : '#fff'};border-radius:16px;padding:10px 4px;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:13px;font-weight:600;color:var(--ink);opacity:${v === false ? '.55' : '1'}`,
           onclick: () => { if (v === true) delete f.marks[a.id]; else { f.marks[a.id] = true; f.history.push(a.id); } paint(); } },
@@ -1710,9 +1799,17 @@ async function renderConvite(tk) {
   refresh();
   corpo.replaceChildren(...partes, erro, enviar, h('p', { class: 'mut', style: 'font-size:15px;margin-top:18px' }, 'SGArtes – Associação Cultural · Para retirar o consentimento, fale com o professor, com a SGArtes ou com o responsável do local.'));
 }
-function novoAlunoFlow(paint, nome) {
+function novoAlunoFlow(paint, nome, rasc) {
   const f = S.flow;
-  alunoModal(null, { nome, localId: f.local.id, grupoId: f.g.id, fixed: true, onSave: a => { f.novos.push(a); f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.q = ''; paint(); toast(`${firstName(a.nome)} adicionado(a) e marcado(a) presente`); } });
+  alunoModal(null, { nome, rasc, localId: f.local.id, grupoId: f.g.id, fixed: true, onSave: a => {
+    f.novos.push(a); f.order.push(a.id); f.marks[a.id] = true; f.history.push(a.id); f.q = '';
+    /* 2.66: o aluno é gravado logo (pela fila, funciona sem rede), em vez de esperar pelo envio da aula */
+    if (!isFunc()) {
+      enqueue('aluno', a); (f.gravados = f.gravados || []).push(a.id);
+      const loc = Object.assign({}, a); delete loc.rgpdAssinatura; if (!S.d.alunos.some(x => x.id === a.id)) S.d.alunos.push(loc);
+    }
+    saveDraft(true); paint(); toast(`${firstName(a.nome)} guardado(a) e marcado(a) presente`);
+  } });
 }
 
 const RGPD_OK = ['assinado', 'testemunhado', 'digital']; /* 2.49: digital = confirmado pela própria pessoa por link */
@@ -1723,7 +1820,7 @@ function rgpdText(crianca, temFoto) {
 }
 /* janela de aluno (novo ou editar) */
 function alunoModal(a, opt) {
-  const d = Object.assign({ nome: opt.nome || '', genero: '', contacto: '', data_nascimento: '', foto_mini: '', ativo: 'sim', local_id: opt.localId || '', grupo_id: opt.grupoId || '' }, a || {});
+  const d = Object.assign({ nome: opt.nome || '', genero: '', contacto: '', data_nascimento: '', foto_mini: '', ativo: 'sim', local_id: opt.localId || '', grupo_id: opt.grupoId || '' }, a || opt.rasc || {});
   let genero = d.genero, foto = d.foto_mini, crianca = d.crianca === 'sim', rgpdSig = null;
   const seeData = !a || isGestor() || isFunc();
   const nome = h('input', { class: 'in', placeholder: 'Nome completo', value: d.nome, autocomplete: 'off' });
@@ -1808,6 +1905,8 @@ function alunoModal(a, opt) {
       }
       s.close(); await opt.onSave(out);
     } }, 'Guardar'), ...(a && isGestor() ? [h('button', { class: 'btn bad', style: 'margin-top:10px', onclick: () => eliminarAlunoModal(a, s) }, 'Eliminar dados pessoais…')] : []));
+  /* 2.66: se a app fechar com esta ficha aberta (p.ex. ao abrir a câmara), o que já foi escrito fica no rascunho da aula */
+  if (!a && opt.fixed && S.flow) S.rascAluno = () => s.box.isConnected ? { nome: nome.value, genero, crianca: crianca ? 'sim' : 'nao', contacto: contacto.value, data_nascimento: nasc.value, foto_mini: crianca ? '' : foto } : null;
   if (!a) setTimeout(() => nome.focus(), 60);
 }
 
@@ -1990,7 +2089,8 @@ async function finish() {
   }
   S.recent.unshift(rec); S.queue.push({ idCliente: idc, payload });
   await kv.set('queue', S.queue); await saveRecent();
-  S.flow = null; S.doneId = idc; go('done'); flush(true);
+  S.flow = null; S.rascAluno = null; clearTimeout(draftT); await kv.del('flowDraft'); flowHistOut();
+  S.doneId = idc; go('done'); flush(true);
 }
 
 /* ---------- DEPOIS DA AULA ---------- */
@@ -2777,7 +2877,7 @@ function viewGestao() {
 
 function viewAlunos() {
   const el = h('div'), st = S.al;
-  const list = h('div', { class: 'card', style: 'padding:6px 16px' });
+  const list = h('div', { class: 'card lista', style: 'padding:6px 16px' });
   const paint = () => {
     const q = st.q.trim().toLowerCase();
     const rows = S.d.alunos.filter(a => (!st.localId || a.local_id === st.localId) && (!q || a.nome.toLowerCase().includes(q)) && (!st.semRgpd || semRgpdA(a))).sort(byName);
@@ -3160,7 +3260,7 @@ async function refreshData(force) {
   try { applyBoot(await API.boot(), true); if (!document.querySelector('.ov, .staff') && S.view !== 'flow') render(); } catch (e) { }
 }
 async function main() {
-  S.collapse = await kv.get('collapse', {}); S.queue = await kv.get('queue', []); S.recent = await kv.get('recent', []);
+  S.collapse = await kv.get('collapse', {}); S.queue = await kv.get('queue', []); S.recent = await kv.get('recent', []); S.alunosOk = await kv.get('alunosOk', []);
   if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) { if (!IS_GS && !DEMO) DEMO = (await kv.get('demo', null)) || seedDemo(); if (IS_GS) TOKEN = await kv.get('token', ''); renderConvite(location.hash.slice(6)); return; } /* 2.49; 2.52: com sessão da equipa o servidor recusa */
   if (IS_GS && /^#entrar=/.test(location.hash)) {
     /* 2.36: link de entrada do funcionário (enviado pelo gestor por WhatsApp) */
@@ -3174,14 +3274,14 @@ async function main() {
   let r;
   if (cached) {
     /* 2.36: abre logo com os dados guardados neste telemóvel e atualiza em segundo plano */
-    applyBoot(cached); render(); flush();
+    applyBoot(cached); render(); flush(); offerDraft();
     API.boot().then(async x => { await kv.set('boot', x); applyBoot(x, true); if (!document.querySelector('.ov, .staff') && S.view !== 'flow' && !(document.activeElement && /INPUT|TEXTAREA|SELECT/.test(document.activeElement.tagName))) render(); })
       .catch(e => { if (!e.auth) toast('Sem rede: a usar os dados guardados neste telemóvel.'); });
   } else {
     app.replaceChildren(h('div', { style: 'padding:40px 20px;text-align:center' }, h('b', {}, 'A abrir…')));
     try { r = await API.boot(); if (IS_GS) await kv.set('boot', r); }
     catch (e) { if (e.auth) return; app.replaceChildren(h('div', { style: 'padding:30px 20px' }, h('h1', {}, 'Não consegui abrir'), h('p', { class: 'mut' }, (e && e.message) || String(e)), h('p', { class: 'mut' }, 'Confirma que tens rede e tenta outra vez.'), h('button', { class: 'btn primary', onclick: () => location.reload() }, 'Tentar outra vez'))); return; }
-    applyBoot(r, true); render(); flush();
+    applyBoot(r, true); render(); flush(); offerDraft();
   }
   if (!listening) {
     listening = true;
@@ -3191,7 +3291,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.65';
+const BUILD = 'v2.67';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
@@ -3199,7 +3299,7 @@ async function checkUpdate() {
     const t = await (await fetch('index.html', { cache: 'no-store' })).text(), m = t.match(/const BUILD = '([^']+)'/);
     if (!m || m[1] === BUILD) return;
     updShown = true;
-    document.body.append(h('div', { style: 'position:fixed;left:12px;right:12px;bottom:74px;z-index:99;background:#241F1C;color:#fff;border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 4px 18px rgba(0,0,0,.3)' }, h('span', { style: 'flex:1;font-size:14px' }, 'Há uma versão nova da app.'), h('button', { class: 'btn primary', style: 'padding:8px 14px;width:auto', onclick: () => location.reload() }, 'Atualizar')));
+    document.body.append(h('div', { style: 'position:fixed;left:12px;right:12px;bottom:74px;z-index:99;background:#241F1C;color:#fff;border-radius:14px;padding:12px 14px;display:flex;align-items:center;gap:10px;box-shadow:0 4px 18px rgba(0,0,0,.3)' }, h('span', { style: 'flex:1;font-size:14px' }, 'Há uma versão nova da app.'), h('button', { class: 'btn primary', style: 'padding:8px 14px;width:auto', onclick: async () => { if (S.flow) await saveDraft(true); location.reload(); } }, 'Atualizar')));
   } catch (e) { }
 }
 setTimeout(checkUpdate, 6000);
