@@ -449,7 +449,7 @@ const API = {
     c.resp = true; return { ok: true, rgpd: a.rgpd_estado, dados, pendente };
   },
   async conviteEnviado(tk, numero, canal) { if (IS_GS) return gs('conviteEnviado', tk, numero, canal); return { ok: true }; },
-  async linkFuncionario(pid) { if (IS_GS) return gs('apiLinkFuncionario', pid); return { ok: true, url: 'https://evidencias.sgartes.pt/#entrar=demo' }; },
+  async linkFuncionario(pid, lid, ids, lembrete) { if (IS_GS) return gs('apiLinkFuncionario', pid, lid, ids, lembrete); return { ok: true, url: 'https://evidencias.sgartes.pt/#entrar=demo', telefone: '', dias: 7 }; },
   async pedirAssinatura(localId, ids, nota, lembrete, preview) { if (IS_GS) return gs('apiPedirAssinatura', localId, ids, nota, lembrete, preview); if (preview) return { ok: true, preview: true, para: ['funcionario@exemplo.pt'], responder: 'geral@sgartes.pt', assunto: 'Assinatura de aulas (exemplo)', corpo: 'Bom dia, (modo de demonstração: no modo real aparece aqui o texto do email, com a lista das aulas.)' }; return { ok: true, enviados: 1, aulas: ids.length, demo: true }; },
   async proporAluno(a) { if (IS_GS) return gs('apiProporAluno', a); return { ok: true, demo: true, alteracao: { id: 'AL-demo-' + Date.now(), tipo: DEMO.alunos.some(z => z.id === a.id) ? 'editar' : 'novo', aluno_id: a.id, estado: 'pendente', criado_em: new Date().toISOString(), nome: a.nome, local_id: a.local_id } }; },
   async decidirAlteracao(id, ok) { if (IS_GS) return gs('apiDecidirAlteracao', id, ok); return { ok: true, demo: true }; },
@@ -903,29 +903,38 @@ function viewAlunosFunc() {
 }
 /* N1: o gestor pede a assinatura à distância aos funcionários do local */
 /* 2.36: link de entrada para o funcionário, por WhatsApp (o email para contas externas está bloqueado pelo DMARC). */
-function linkFuncBtn(lid) {
+function linkFuncBtn(lid, its, lembrar) {
+  /* 2.68: pedido de assinatura por WhatsApp, já com o número e a lista; o link vale 7 dias e fica registado como pedido */
+  its = its || []; const ids = its.map(x => x.aulaId).filter(Boolean);
   const fs_ = ((S.d.gestao && S.d.gestao.professores) || []).filter(p => p.papel === 'funcionario' && p.ativo !== 'nao' && String(p.locais || '').split(/[;,\s]+/).includes(lid));
-  if (!fs_.length) return h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Este local ainda não tem funcionário registado (Gestão → Professores).');
-  return h('div', {}, ...fs_.map(p => h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: async e => {
+  if (!fs_.length) return h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Para pedir por WhatsApp, regista o responsável do local em Gestão → Professores: Função «Funcionário da instituição», este local e o telemóvel (o email é opcional).');
+  return h('div', {}, ...fs_.map(p => h('button', { class: 'btn ghost', style: 'margin-top:8px', disabled: ids.length ? null : true, onclick: async e => {
     const b = e.currentTarget; b.disabled = true;
     try {
-      const r = await API.linkFuncionario(p.id);
-      const txt = `Olá ${firstName(p.nome)}! Para confirmar as aulas da SGArtes no vosso espaço, abra este link no telemóvel (válido 6 horas, só funciona uma vez): ${r.url}`;
-      openSheet('Link de entrada · ' + p.nome, h('p', { class: 'mut', style: 'margin-top:0' }, 'Envia este link ao funcionário por WhatsApp. Abre a app já com a sessão iniciada, só com as aulas do local dele. Vale 6 horas e só funciona uma vez.'),
-        h('div', { class: 'card', style: 'word-break:break-all;font-size:13px' }, r.url),
-        h('button', { class: 'btn primary', onclick: () => window.open('https://wa.me/?text=' + encodeURIComponent(txt), '_blank') }, 'Enviar por WhatsApp'),
+      const r = await API.linkFuncionario(p.id, lid, ids, lembrar);
+      const L = (localById(lid) || {}).nome || '', n = ids.length;
+      const datas = its.filter(x => x.aulaId).map(x => fmtShort(x.data)).filter((d, i, a) => a.indexOf(d) === i).join(', ');
+      const txt = `Olá ${firstName(p.nome)}! ${lembrar ? 'Relembramos que há' : 'Há'} ${n} aula${n === 1 ? '' : 's'} da SGArtes${L ? ' em ' + L : ''} por confirmar (${datas}). Basta abrir este link no telemóvel e assinar, sem palavra-passe: ${r.url}\nO link vale ${r.dias || 7} dias. Obrigado!`;
+      const tel = h('input', { class: 'in', type: 'tel', inputmode: 'tel', placeholder: 'Telemóvel (ex.: 912 345 678)', value: r.telefone || p.telefone || '' });
+      openSheet((lembrar ? 'Relembrar' : 'Pedir assinatura') + ' por WhatsApp · ' + p.nome,
+        h('p', { class: 'mut', style: 'margin-top:0' }, 'O funcionário abre o link e vê só as aulas por assinar deste local. Não precisa de email nem de código. O link vale 7 dias e pode ser aberto mais do que uma vez.'),
+        h('label', { class: 'l' }, 'Número de WhatsApp'), tel,
+        p.telefone ? null : h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Para não teres de escrever o número da próxima vez, acrescenta-o na ficha do funcionário (Gestão → Professores).'),
+        h('div', { class: 'card', style: 'white-space:pre-wrap;font-size:13px;margin-top:12px' }, txt),
+        h('button', { class: 'btn primary', onclick: () => { const nn = telWa(tel.value); window.open('https://wa.me/' + (nn.length >= 11 ? nn : '') + '?text=' + encodeURIComponent(txt), '_blank'); } }, '📲 Abrir WhatsApp com a mensagem'),
         h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: async () => toast((await copyText(txt)) ? 'Mensagem copiada ✓' : 'Não consegui copiar.') }, 'Copiar a mensagem'));
+      refreshData(true);
     } catch (err) { toast(err.server ? err.message : 'Sem ligação ao servidor.'); }
     b.disabled = false;
-  } }, `📲 Link de entrada para ${firstName(p.nome)} (WhatsApp)`)));
+  } }, `📲 ${lembrar ? 'Relembrar' : 'Pedir'} por WhatsApp a ${firstName(p.nome)}`)));
 }
 function pedidoBox(lid, its) {
   const ped = (S.d.pedidos || []).find(p => p.local_id === lid), ids = its.map(x => x.aulaId).filter(Boolean);
   const dias = ped ? Math.max(0, Math.floor((Date.now() - Date.parse(ped.criado_em)) / 864e5)) : 0, lembrar = !!ped && dias >= 5;
   return h('div', { style: 'margin-top:8px' },
     ped ? h('p', { class: 'mut cap', style: 'margin:0 0 6px' + (lembrar ? ';color:var(--warn);font-weight:700' : '') }, `${ped.tipo === 'lembrete' ? 'Lembrete' : 'Pedido'} enviado a ${fmtShort(String(ped.criado_em).slice(0, 10))} (há ${dias} dia${dias === 1 ? '' : 's'})${lembrar ? ' · ainda sem resposta' : ''}`) : null,
-    h('button', { class: 'btn ghost', disabled: ids.length ? null : true, onclick: () => pedidoModal(lid, ids, !!ped) }, lembrar ? 'Relembrar a entidade' : ped ? 'Enviar outra vez ao funcionário' : 'Pedir assinatura ao funcionário'),
-    linkFuncBtn(lid),
+    h('button', { class: 'btn ghost', disabled: ids.length ? null : true, onclick: () => pedidoModal(lid, ids, !!ped) }, lembrar ? 'Relembrar por email' : ped ? 'Enviar outra vez por email' : 'Pedir assinatura por email'),
+    linkFuncBtn(lid, its, lembrar),
     ids.length < its.length ? h('p', { class: 'mut cap', style: 'margin:4px 0 0' }, `${its.length - ids.length} aula(s) ainda por sincronizar ficam de fora.`) : null);
 }
 function pedidoModal(lid, ids, lembrete) {
@@ -2213,11 +2222,12 @@ const GE = {
   professores: {
     tab: 'Professores', titulo: 'Professores', novo: 'Novo professor',
     items: () => (S.d.gestao ? S.d.gestao.professores : S.d.professores),
-    nome: p => p.nome + (p.ativo === 'nao' ? ' · inativo' : '') + (p.papel === 'gestor' ? ' · gestor' : p.papel === 'funcionario' ? ' · funcionário' : ''), sub: p => p.email || 'sem email: ainda não pode entrar',
+    nome: p => p.nome + (p.ativo === 'nao' ? ' · inativo' : '') + (p.papel === 'gestor' ? ' · gestor' : p.papel === 'funcionario' ? ' · funcionário' : ''), sub: p => /@sem-email\.invalid$/.test(p.email || '') ? 'só WhatsApp' + (p.telefone ? ' · ' + p.telefone : '') : (p.email || 'sem email: ainda não pode entrar'),
     inactive: p => p.ativo === 'nao',
     fields: () => [
       { k: 'nome', l: 'Nome' },
-      { k: 'email', l: 'Email', type: 'email', help: 'Professores e gestores entram com a conta Google deste email. Funcionários recebem neste email um código de entrada.' },
+      { k: 'email', l: 'Email', type: 'email', help: 'Professores e gestores entram com a conta Google deste email. Funcionários: opcional (sem email, recebem os pedidos só por WhatsApp).' },
+      { k: 'telefone', l: 'Telemóvel (funcionários)', type: 'tel', help: 'Para pedir a assinatura por WhatsApp, já com o número.' },
       { k: 'data_nascimento', l: 'Data de nascimento', type: 'date', help: 'Só o gestor vê. Serve para os próximos aniversários no ecrã Hoje.' },
       { k: 'papel', l: 'Função', type: 'select', opts: () => [['professor', 'Professor'], ['gestor', 'Gestor'], ['funcionario', 'Funcionário da instituição']], def: 'professor' },
       { k: 'locais', l: 'Local (só para funcionários)', type: 'select', opts: () => [['', '—'], ...S.d.locais.map(l => [l.id, l.nome + ' · ' + ((projById(l.projeto_id) || {}).nome || '')])], def: '', help: 'O funcionário só vê e assina as aulas deste local.' },
@@ -2251,7 +2261,7 @@ function geForm(sec, it, opt) {
     if (f.type === 'select') { el = h('select', { class: 'in' }, ...f.opts().map(([v, l]) => h('option', { value: v }, l))); el.value = String(cur[f.k] !== undefined && cur[f.k] !== '' ? cur[f.k] : (f.def !== undefined ? f.def : (f.opts()[0] || [''])[0])); }
     else if (f.type === 'area') { el = h('textarea', { class: 'in' }); el.value = cur[f.k] || ''; }
     else { el = h('input', { class: 'in', type: f.type || 'text', step: f.type === 'number' ? 'any' : null }); el.value = cur[f.k] !== undefined && cur[f.k] !== '' ? cur[f.k] : (f.def || ''); }
-    inputs[f.k] = el;
+    inputs[f.k] = el; if (sec === 'professores' && f.k === 'email' && /@sem-email\.invalid$/.test(el.value)) el.value = ''; /* 2.68 */
     return [h('label', { class: 'l' }, f.l), el, f.help ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, f.help) : null];
   });
   let banF = '';
@@ -2263,6 +2273,7 @@ function geForm(sec, it, opt) {
   })() : null;
   const save = h('button', { class: 'btn primary', style: 'margin-top:18px', onclick: async () => {
     const obj = it ? { id: it.id } : {}; spec.fields().forEach(f => { obj[f.k] = inputs[f.k].value; });
+    if (sec === 'professores' && obj.locais && obj.papel !== 'funcionario') { err.textContent = 'O local só fica guardado para funcionários. Muda a Função para «Funcionário da instituição», ou deixa o Local em «—».'; return; } /* 2.68 */
     save.disabled = true; save.textContent = 'A guardar…'; err.textContent = '';
     try { const rr = await API.adminSave(spec.tab, obj); const novoId = rr && rr.id ? rr.id : (it && it.id);
       if (banF && novoId) { save.textContent = 'A guardar o banner…'; try { const br = await API.bannerLocalGuardar(novoId, banF); if (br && br.fileId) await kv.set('bl_' + br.fileId, banF); } catch (e2) { toast('O local ficou guardado, mas o banner falhou. Tenta outra vez na ficha do local.'); } }
@@ -3291,7 +3302,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.67';
+const BUILD = 'v2.68';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
