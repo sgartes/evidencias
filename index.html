@@ -673,6 +673,13 @@ const API = {
   async valoresLista() { if (IS_GS) return gs('apiValoresLista'); return { ok: true, valores: [] }; },
   async valorSave(o) { if (IS_GS) return gs('apiValorSave', o); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async valorDel(id) { if (IS_GS) return gs('apiValorDel', id); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  /* 2.71: assinaturas do pagamento (Direção e professor) */
+  async pagRecebi(id, sig) { if (IS_GS) return gs('apiPagRecebi', id, sig); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async dirLista() { if (IS_GS) return gs('apiDirLista'); return { ok: true, itens: [] }; },
+  async dirAssinar(ids, sig) { if (IS_GS) return gs('apiDirAssinar', ids, sig); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async dirLink(pid) { if (IS_GS) return gs('apiDirLink', pid); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async dirVer(tk) { if (IS_GS) return gs('dirVer', tk); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async dirAssinarTok(tk, ids, sig) { if (IS_GS) return gs('dirAssinar', tk, ids, sig); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async gerarRelatorios(ym) { if (IS_GS) return gs('apiGerarRelatorios', ym); return { ok: true, demo: true, resumoUrl: '', pagamentos: [] }; },
   async banner(pid) { if (IS_GS) return gs('apiBanner', pid); return { ok: true, banner: demoBanner() }; },
   async adminSave(tabela, obj) {
@@ -1066,7 +1073,7 @@ function viewPend() {
   const el = h('div'), nl = lateItems().length, ns = signItems().length, na = (S.d.aprovacoes || []).length;
   const opts = [['sem', `Sem evidências (${nl})`], ['assin', `Assinaturas (${ns})`]]; if (isGestor()) opts.push(['aprov', `Aprovar (${na})`], ['fotos', `Fotos (${(S.d.fotosPend || []).length})`], ['alun', `Alunos (${(S.d.alteracoes || []).length})`]);
   if (!opts.some(o => o[0] === S.pend)) S.pend = 'sem';
-  el.append(h('h1', {}, 'Pendentes'), pagAvisosPend() || '', h('div', { class: 'seg', style: 'flex-wrap:wrap' }, ...opts.map(([v, l]) => h('button', { class: S.pend === v ? 'on' : '', style: 'font-size:13.5px;padding:0 6px', onclick: () => { S.pend = v; render(); } }, l))), h('div', { style: 'height:14px' }),
+  el.append(h('h1', {}, 'Pendentes'), pagDirPend() || '', pagAvisosPend() || '', h('div', { class: 'seg', style: 'flex-wrap:wrap' }, ...opts.map(([v, l]) => h('button', { class: S.pend === v ? 'on' : '', style: 'font-size:13.5px;padding:0 6px', onclick: () => { S.pend = v; render(); } }, l))), h('div', { style: 'height:14px' }),
     S.pend === 'sem' ? viewOutras() : S.pend === 'assin' ? viewAssin() : S.pend === 'fotos' ? viewFotos() : S.pend === 'alun' ? viewAlteracoes() : viewAprov());
   return el;
 }
@@ -2245,6 +2252,7 @@ const GE = {
       { k: 'papel', l: 'Função', type: 'select', opts: () => [['professor', 'Professor'], ['gestor', 'Gestor'], ['funcionario', 'Funcionário da instituição']], def: 'professor' },
       { k: 'locais', l: 'Local (só para funcionários)', type: 'select', opts: () => [['', '—'], ...S.d.locais.map(l => [l.id, l.nome + ' · ' + ((projById(l.projeto_id) || {}).nome || '')])], def: '', help: 'O funcionário só vê e assina as aulas deste local.' },
       { k: 'valor_aula', l: 'Valor por aula (€)', type: 'number', help: 'Valor geral. Vazio = valor padrão. 0 = não recebe: não aparece nos pagamentos. Para um valor diferente num local, usa «Valores diferentes por local» (depois de guardar).' },
+      { k: 'direcao', l: 'Assina pela Direção?', type: 'select', opts: SIMNAO, def: 'nao', help: 'Quem tiver «Sim» assina os relatórios de pagamento pela Direção, depois de pagos: na app (Pendentes) ou por um link de WhatsApp, sem entrar. Para o link, preenche o telemóvel.' },
       { k: 'financeiro', l: 'Acesso ao Financeiro?', type: 'select', opts: SIMNAO, def: 'nao', help: 'Só conta para gestores. Quem tiver «Sim» vê e regista as faturas dos projetos (Gestão → Projetos → 💶 Financeiro).' },
       { k: 'ativo', l: 'Ativo?', type: 'select', opts: SIMNAO, def: 'sim', help: 'Inativo: deixa de poder entrar. Não se apaga nada.' }]
   },
@@ -3144,6 +3152,66 @@ async function valoresLocalModal(prof, done) {
     } }, 'Guardar valor neste local'));
   carregar();
 }
+/* 2.71: a Direção assina os relatórios pagos (na app ou pelo link); o professor confirma que recebeu */
+function dirAssinarUI(itens, assinar, fim) {
+  const marc = {}; itens.forEach(x => { marc[x.id] = true; });
+  let sig = null; const pad = makePad(null, x => { sig = x; });
+  const tot = h('b', {}); const conta = () => { const l = itens.filter(x => marc[x.id]); tot.textContent = `${l.length} relatório(s) · ${eur(l.reduce((s, x) => s + x.total, 0))}`; };
+  const el = h('div', {},
+    ...itens.map(x => h('label', { class: 'row', style: 'gap:10px;cursor:pointer' }, h('input', { type: 'checkbox', checked: true, onchange: e => { marc[x.id] = e.target.checked; conta(); } }),
+      h('div', { class: 'grow' }, h('b', {}, `${x.id} · ${x.nome}`), h('div', { class: 'mut cap' }, `${mesTxt(x.ym)} · ${x.n_aulas} aula(s) · pago a ${fmtShort(x.data_pagamento)}${x.forma_pagamento ? ' por ' + x.forma_pagamento : ''}${x.conf_nome ? ' · confirmado por ' + x.conf_nome : ''}`)),
+      h('span', {}, eur(x.total)))),
+    h('p', { style: 'margin:12px 0 6px' }, tot), h('label', { class: 'l' }, 'Assinatura'), pad.el, h('div', { class: 'tools' }, h('button', { class: 'link', onclick: () => pad.clear() }, 'Limpar')),
+    h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
+      const ids = itens.filter(x => marc[x.id]).map(x => x.id);
+      if (!ids.length) { toast('Escolhe pelo menos um relatório.'); return; } if (!sig) { toast('Falta a assinatura.'); return; }
+      const b = e.currentTarget; b.disabled = true; b.textContent = 'A assinar… (pode demorar uns segundos)';
+      try { const r = await assinar(ids, sig); if (r && r.ok === false) throw Object.assign(new Error(r.error), { server: true }); fim(r && r.assinados !== undefined ? r.assinados : ids.length); }
+      catch (err) { toast(err.server ? err.message : 'Sem ligação.'); b.disabled = false; b.textContent = 'Assinar pela Direção'; }
+    } }, 'Assinar pela Direção'));
+  conta(); return el;
+}
+async function dirAppModal(done) {
+  const corpo = h('div', {}, h('p', { class: 'mut' }, 'A carregar…'));
+  const s = openSheet('Assinar pela Direção', corpo);
+  let r; try { r = await API.dirLista(); } catch (e) { corpo.replaceChildren(h('p', {}, e.server ? e.message : 'Sem ligação.')); return; }
+  if (!r.itens.length) { corpo.replaceChildren(h('p', {}, '🎉 Não há relatórios por assinar.')); return; }
+  corpo.replaceChildren(h('p', { class: 'mut', style: 'margin-top:0' }, 'Relatórios de pagamento já pagos, à espera da assinatura da Direção.'),
+    dirAssinarUI(r.itens, (ids, sig) => API.dirAssinar(ids, sig), n => { s.close(); toast(`${n} relatório(s) assinado(s) ✓`); S.d.pagDir = Math.max(0, (S.d.pagDir || 0) - n); if (done) done(); else render(); }));
+}
+async function dirLinkModal(pessoas, n) {
+  if (!pessoas.length) { openSheet('Pedir assinatura da Direção', h('p', {}, 'Ainda ninguém está marcado para assinar pela Direção. Em Gestão → Professores, abre a ficha (ex.: Graça), põe «Assina pela Direção?» = Sim e o telemóvel.')); return; }
+  const sel = h('select', { class: 'in' }, ...pessoas.map(p => h('option', { value: p.id }, p.nome)));
+  const corpo = h('div');
+  const s = openSheet('Pedir assinatura da Direção', h('p', { class: 'mut', style: 'margin-top:0' }, `Cria um link (vale 7 dias) para assinar os relatórios pagos sem entrar na app.${n ? ' Neste momento: ' + n + ' por assinar.' : ''}`),
+    h('label', { class: 'l' }, 'Quem assina'), sel, h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
+      e.currentTarget.disabled = true;
+      let r; try { r = await API.dirLink(sel.value); } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); e.currentTarget.disabled = false; return; }
+      const tel = h('input', { class: 'in', type: 'tel', value: r.telefone || '' });
+      const msg = `Olá ${firstName(r.nome)}! Há ${r.n} relatório(s) de pagamento aos professores da SGArtes, já pagos, à espera da assinatura da Direção. Pode ver e assinar aqui (link válido ${r.dias} dias): ${r.url}`;
+      corpo.replaceChildren(h('label', { class: 'l' }, 'Telemóvel'), tel, h('p', { class: 'mut cap', style: 'white-space:pre-wrap' }, msg),
+        h('button', { class: 'btn primary', onclick: () => { const nn = telWa(tel.value); window.open('https://wa.me/' + (nn.length >= 11 ? nn : '') + '?text=' + encodeURIComponent(msg), '_blank'); } }, '📲 Abrir WhatsApp com a mensagem'),
+        h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: async () => { toast((await copyText(msg)) ? 'Mensagem copiada ✓' : 'Não consegui copiar.'); } }, 'Copiar a mensagem'));
+    } }, 'Criar link'), corpo);
+}
+async function renderDirecao(tk) {
+  const app = $('#app'); try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
+  const wrap = h('div', { style: 'max-width:560px;margin:0 auto;padding:22px 18px 40px;font-size:17px;line-height:1.5' }, h('div', { style: 'display:flex;align-items:center;gap:12px;margin-bottom:14px' }, h('img', { src: LOGO, alt: 'SGArtes', style: 'height:48px' }), h('b', { style: 'font-size:20px' }, 'SGArtes · Direção')));
+  const corpo = h('div', {}, h('p', { class: 'mut' }, 'A abrir…')); wrap.append(corpo); app.replaceChildren(wrap);
+  let r; try { r = await API.dirVer(tk); if (r.ok === false) throw Object.assign(new Error(r.error), { server: true }); } catch (e) { corpo.replaceChildren(h('div', { class: 'card' }, h('p', { style: 'margin:0' }, e.server ? e.message : 'Sem ligação. Confirme que tem internet e abra o link outra vez.'))); return; }
+  if (!r.itens.length) { corpo.replaceChildren(h('div', { class: 'card' }, h('p', { style: 'margin:0' }, `Olá ${firstName(r.nome)}! Não há relatórios por assinar. Obrigado!`))); return; }
+  corpo.replaceChildren(h('p', { style: 'margin-top:0' }, `Olá ${firstName(r.nome)}! Estes relatórios de pagamento aos professores já foram pagos. Confirme e assine pela Direção.`),
+    h('div', { class: 'card' }, dirAssinarUI(r.itens, (ids, sig) => API.dirAssinarTok(tk, ids, sig), n => corpo.replaceChildren(h('div', { class: 'card', style: 'text-align:center' }, h('p', { style: 'font-size:20px;margin:0' }, '✅ Obrigado!'), h('p', { class: 'mut' }, `${n} relatório(s) assinado(s). Pode fechar esta página.`))))));
+}
+function pagRecebiModal(x, done) {
+  let sig = null; const pad = makePad(null, v => { sig = v; });
+  const s = openSheet(`Confirmar que recebi · ${x.id}`, h('p', { class: 'mut', style: 'margin-top:0' }, `Confirmo que recebi ${eur(x.total)}${x.data_pagamento ? ', pago a ' + fmtShort(x.data_pagamento) : ''}${x.forma_pagamento ? ' por ' + x.forma_pagamento : ''}.`),
+    pad.el, h('div', { class: 'tools' }, h('button', { class: 'link', onclick: () => pad.clear() }, 'Limpar')),
+    h('button', { class: 'btn ok', style: 'margin-top:12px', onclick: async e => {
+      if (!sig) { toast('Falta a assinatura.'); return; } e.currentTarget.disabled = true;
+      try { await API.pagRecebi(x.id, sig); s.close(); toast('Obrigado! Recebimento confirmado ✓'); if (done) done(); } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); e.currentTarget.disabled = false; }
+    } }, 'Confirmo que recebi'));
+}
 const PAG_EST = { pendente: ['Pendente', 'chip warn'], pago: ['Pago', 'chip ok'], anulado: ['Anulado', 'chip bad'] };
 const eur = n => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2).replace('.', ',') + ' €';
 const mesTxt = ym => `${MESES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
@@ -3167,11 +3235,17 @@ function pagPagarModal(r, done) {
   const d = h('input', { class: 'in', type: 'date', value: today() });
   const f = h('select', { class: 'in' }, ...['transferência', 'MB Way', 'numerário', 'cheque'].map(x => h('option', { value: x }, x)));
   const ref = h('input', { class: 'in', placeholder: 'Referência (opcional, ex.: n.º da transferência)' });
+  const nome = h('input', { class: 'in', value: (S.me && S.me.nome) || '' });
+  let sig = null; const pad = makePad(null, x => { sig = x; });
+  const dirChk = S.me && S.me.direcao === 'sim' ? h('input', { type: 'checkbox', checked: true }) : null;
   const s = openSheet(`Marcar ${r.id} como pago`, h('p', { class: 'mut', style: 'margin-top:0' }, `${r.nome} · ${mesTxt(r.ym)} · ${eur(r.falta || r.total)}`),
     h('label', { class: 'l' }, 'Data do pagamento'), d, h('label', { class: 'l' }, 'Forma'), f, h('label', { class: 'l' }, 'Referência'), ref,
+    h('label', { class: 'l' }, 'Quem confirma o pagamento'), nome, h('label', { class: 'l' }, 'Assinatura de quem confirma'), pad.el, h('div', { class: 'tools' }, h('button', { class: 'link', onclick: () => pad.clear() }, 'Limpar')),
+    dirChk ? h('label', { class: 'row', style: 'gap:10px;cursor:pointer' }, dirChk, h('div', { class: 'grow' }, 'Assino também pela Direção')) : h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Depois de pago, a Direção assina na app ou pelo link de WhatsApp.'),
     h('button', { class: 'btn ok', style: 'margin-top:12px', onclick: async e => {
+      if (!sig) { toast('Falta a assinatura.'); return; } if (nome.value.trim().length < 2) { toast('Escreve o nome de quem confirma.'); return; }
       e.currentTarget.disabled = true; s.close();
-      await pagAcao(() => API.pagPagar(r.id, { data: d.value, forma: f.value, ref: ref.value }), `${r.id} marcado como pago`, done);
+      await pagAcao(() => API.pagPagar(r.id, { data: d.value, forma: f.value, ref: ref.value, nome: nome.value.trim(), assinatura: sig, direcao: !!(dirChk && dirChk.checked) }), `${r.id} marcado como pago`, done);
     } }, 'Confirmar pagamento'));
 }
 async function pagEditarModal(r, done) {
@@ -3222,16 +3296,18 @@ function pagRelLinha(r, podePagar, done) {
     if (podePagar) acoes.push(h('button', { class: 'btn small ok', onclick: () => pagPagarModal(r, done) }, 'Marcar como pago'));
     if (!(r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Anular ${r.id}`, 'O relatório fica anulado e as aulas voltam a ficar por pagar. O PDF passa a dizer ANULADO.', 'Anular relatório', m => API.pagAnular(r.id, m), `${r.id} anulado`, done) }, 'Anular'));
   }
+  if (r.estado === 'pago' && !r.dir && S.me && S.me.direcao === 'sim') acoes.push(h('button', { class: 'btn small primary', onclick: () => dirAppModal(done) }, 'Assinar pela Direção'));
   if (podePagar && (r.estado === 'pago' || r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Reverter pagamento de ${r.id}`, 'O relatório volta a pendente e o pagamento registado é apagado (fica no registo de alterações).', 'Reverter pagamento', m => API.pagReverter(r.id, m), 'Pagamento revertido', done) }, 'Reverter pagamento'));
   const vs = r.valores || [r.valor_aula], misto = vs.length > 1;
   const info = [`versão ${r.versao}`, `${r.n_aulas} aula(s) · ${durTxt(r.minutos)} · ` + (misto ? 'valores por local (' + vs.map(eur).join(', ') + ')' : `${eur(vs[0])} por aula`)];
   if (r.estado === 'pago') info.push(`pago a ${fmtShort(r.data_pagamento)}${r.forma_pagamento ? ' por ' + r.forma_pagamento : ''}${r.ref_pagamento ? ' (ref. ' + r.ref_pagamento + ')' : ''}`);
   if (r.estado === 'pendente' && r.total_pago > 0) info.push(`já pago ${eur(r.total_pago)} · falta ${eur(r.falta)}`);
   if (r.estado === 'anulado') info.push('anulado: ' + r.motivo);
+  const assin = r.estado === 'pago' ? h('div', { style: 'display:flex;gap:6px;flex-wrap:wrap;margin:4px 0' }, h('span', { class: r.conf ? 'chip ok' : 'chip warn' }, r.conf ? 'Pagamento: ' + r.conf.nome + ' ✓' : 'Pagamento sem assinatura'), h('span', { class: r.dir ? 'chip ok' : 'chip warn' }, r.dir ? 'Direção: ' + r.dir.nome + ' ✓' : 'Direção por assinar'), h('span', { class: r.rec ? 'chip ok' : 'chip warn' }, r.rec ? 'Professor recebeu ✓' : 'Professor por confirmar')) : null;
   return h('details', { class: 'row', style: 'display:block' + (r.estado === 'anulado' ? ';opacity:.6' : '') },
     h('summary', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, `${r.id} · ${r.nome}`),
       h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: ec }, et), h('span', {}, r.estado === 'pendente' && r.total_pago > 0 ? 'falta ' + eur(r.falta) : eur(r.total)))),
-    h('p', { class: 'mut cap', style: 'margin:6px 0' }, info.join(' · ')), r.notas ? h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, r.notas) : null,
+    h('p', { class: 'mut cap', style: 'margin:6px 0' }, info.join(' · ')), assin, r.notas ? h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, r.notas) : null,
     ...r.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' + (a.invalida ? ';color:var(--bad)' : '') }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}` + (misto ? ' · ' + eur(a.valor) : '') + (a.outroMes ? ' · outro mês' : '') + (a.invalida ? ' · anulada/alterada' : ''))),
     r.pdfs && r.pdfs.length > 1 ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Versões anteriores: ', ...r.pdfs.filter(x => x.v !== r.versao).map(x => h('a', { href: x.url, target: '_blank', rel: 'noopener', style: 'margin-right:8px' }, 'v' + x.v))) : null,
     h('div', { class: 'tools', style: 'justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px' }, ...acoes));
@@ -3267,6 +3343,7 @@ function pagamentosCard(ym) {
         ...porPagar.map(p => h('div', { class: 'row', style: 'display:block' }, h('details', {}, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} aula(s) = ${eur(p.total)}`)),
           ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local} · ${eur(a.valor)}`))),
           h('button', { class: 'btn small primary', style: 'margin-top:8px', onclick: e => { e.currentTarget.disabled = true; pagAcao(() => API.pagGerar(p.professor_id, ym), `Relatório de ${p.nome} criado`, load); } }, `Gerar relatório de ${firstName(p.nome)}`))),
+        rels.some(x => x.estado === 'pago' && !x.dir) ? h('button', { class: 'btn small ghost', style: 'margin-top:10px', onclick: () => dirLinkModal(r.dirPessoas || [], rels.filter(x => x.estado === 'pago' && !x.dir).length) }, '📲 Pedir assinatura da Direção por WhatsApp') : null,
         r.podePagar ? null : h('p', { class: 'mut cap', style: 'margin-top:10px' }, 'Para marcar relatórios como pagos é preciso o acesso ao Financeiro.'),
         valores(), gerarTudo(),
         h('p', { class: 'mut cap' }, 'No dia 3 de cada mês, os relatórios do mês anterior são criados automaticamente, com email para os gestores.')].filter(Boolean));
@@ -3277,7 +3354,8 @@ function pagamentosCard(ym) {
     if (!isGestor() && !meus.length && !(r.pagamentos || []).length) { box.replaceChildren(); box.style.display = 'none'; return; } /* 2.70: quem não recebe (0 €) não vê o cartão */
     box.style.display = '';
     box.replaceChildren(...[cab(), h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'aulas válidas'),
-      ...meus.map(x => h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', {}, `Relatório ${x.id}`), h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: (PAG_EST[x.estado] || [])[1] || 'chip' }, x.estado === 'pago' && x.data_pagamento ? 'Pago a ' + fmtShort(x.data_pagamento) : (PAG_EST[x.estado] || [x.estado])[0]), h('span', {}, eur(x.total))))),
+      ...meus.map(x => h('div', { class: 'row', style: 'display:block' }, h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px' }, h('span', {}, `Relatório ${x.id}`), h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: (PAG_EST[x.estado] || [])[1] || 'chip' }, x.estado === 'pago' && x.data_pagamento ? 'Pago a ' + fmtShort(x.data_pagamento) : (PAG_EST[x.estado] || [x.estado])[0]), h('span', {}, eur(x.total)))),
+        x.estado === 'pago' ? (x.recebido ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, '✓ Confirmaste que recebeste.') : h('button', { class: 'btn small ok', style: 'margin-top:8px', onclick: () => pagRecebiModal(x, load) }, `Confirmar que recebi ${eur(x.total)}`)) : null)),
       ...simples(r.pagamentos || []),
       isGestor() ? valores() : null, isGestor() ? gerarTudo() : null].filter(Boolean));
     box.open = aberto;
@@ -3285,6 +3363,11 @@ function pagamentosCard(ym) {
   load(); return box;
 }
 /* 2.69: avisos dos pagamentos nos Pendentes (só gestor) */
+function pagDirPend() {
+  if (!S.me || S.me.direcao !== 'sim' || !(S.d.pagDir > 0)) return null;
+  return h('div', { class: 'card', style: 'margin-bottom:12px' }, h('b', {}, `✍️ ${S.d.pagDir} relatório(s) de pagamento para assinar pela Direção`),
+    h('p', { class: 'mut cap', style: 'margin:4px 0 8px' }, 'Já pagos. Confirma e assina.'), h('button', { class: 'btn small primary', onclick: () => dirAppModal() }, 'Ver e assinar'));
+}
 function pagAvisosPend() {
   if (!isGestor() || !IS_GS || !(S.d.pagAvisos > 0)) return null;
   return h('div', { class: 'card', style: 'margin-bottom:12px' }, h('div', { class: 'row-between' }, h('b', {}, `💶 Pagamentos aos professores: ${S.d.pagAvisos} aviso(s)`)),
@@ -3346,7 +3429,7 @@ function applyBoot(r, fresh) {
   S.d = { projetos: r.projetos || [], locais: r.locais || [], grupos: r.grupos || [], professores: r.professores || [], alunos: r.alunos || [], atrib: r.atrib || [], semAulas: r.semAulas || [], calend: r.calend || [], aulas: r.aulas || [], aprovacoes: r.aprovacoes || [], gestao: r.gestao || null };
   ordenaDados();
   S.d.pedidos = r.pedidos || [];
-  S.d.fotosPend = r.fotosPend || []; S.d.alteracoes = r.alteracoes || []; S.d.pagAvisos = Number(r.pagAvisos) || 0; /* 2.69 */
+  S.d.fotosPend = r.fotosPend || []; S.d.alteracoes = r.alteracoes || []; S.d.pagAvisos = Number(r.pagAvisos) || 0; /* 2.69 */ S.d.pagDir = Number(r.pagDir) || 0; /* 2.71 */
   S.me = r.me ? Object.assign({}, S.d.professores.find(p => p.id === r.me.id) || {}, r.me) : null;
   lastBoot = Date.now();
   if (fresh) reconcileRecent(r);
@@ -3446,6 +3529,7 @@ async function refreshData(force) {
 async function main() {
   S.collapse = await kv.get('collapse', {}); S.queue = await kv.get('queue', []); S.recent = await kv.get('recent', []); S.alunosOk = await kv.get('alunosOk', []);
   if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) { if (!IS_GS && !DEMO) DEMO = (await kv.get('demo', null)) || seedDemo(); if (IS_GS) TOKEN = await kv.get('token', ''); renderConvite(location.hash.slice(6)); return; } /* 2.49; 2.52: com sessão da equipa o servidor recusa */
+  if (IS_GS && /^#direcao=[a-f0-9]{40}$/.test(location.hash)) { renderDirecao(location.hash.slice(9)); return; } /* 2.71 */
   if (IS_GS && /^#entrar=/.test(location.hash)) {
     /* 2.36: link de entrada do funcionário (enviado pelo gestor por WhatsApp) */
     const tk = location.hash.slice(8); try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
@@ -3475,7 +3559,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.70';
+const BUILD = 'v2.71';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
