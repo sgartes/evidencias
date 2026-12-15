@@ -660,6 +660,15 @@ const API = {
     if (IS_GS) return gs('apiSetValor', pid, v);
     const p = DEMO.professores.find(x => x.id === pid); if (p) p.valor_aula = Number(v) || 0; await kv.set('demo', DEMO); return { ok: true };
   },
+  /* 2.69: relatórios de pagamento (só na versão ligada) */
+  async pagLista(ym) { if (IS_GS) return gs('apiPagLista', ym); return { ok: true, demo: true, relatorios: [], porPagar: [], avisos: [] }; },
+  async pagCandidatas(id) { if (IS_GS) return gs('apiPagCandidatas', id); return { ok: true, aulas: [] }; },
+  async pagGerar(profId, ym) { if (IS_GS) return gs('apiPagGerar', profId, ym); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async pagEditar(id, add, rem) { if (IS_GS) return gs('apiPagEditar', id, add, rem); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async pagIncluir(ids, destino) { if (IS_GS) return gs('apiPagIncluir', ids, destino); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async pagAnular(id, motivo) { if (IS_GS) return gs('apiPagAnular', id, motivo); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async pagPagar(id, dados) { if (IS_GS) return gs('apiPagPagar', id, dados); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async pagReverter(id, motivo) { if (IS_GS) return gs('apiPagReverter', id, motivo); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async gerarRelatorios(ym) { if (IS_GS) return gs('apiGerarRelatorios', ym); return { ok: true, demo: true, resumoUrl: '', pagamentos: [] }; },
   async banner(pid) { if (IS_GS) return gs('apiBanner', pid); return { ok: true, banner: demoBanner() }; },
   async adminSave(tabela, obj) {
@@ -1053,7 +1062,7 @@ function viewPend() {
   const el = h('div'), nl = lateItems().length, ns = signItems().length, na = (S.d.aprovacoes || []).length;
   const opts = [['sem', `Sem evidências (${nl})`], ['assin', `Assinaturas (${ns})`]]; if (isGestor()) opts.push(['aprov', `Aprovar (${na})`], ['fotos', `Fotos (${(S.d.fotosPend || []).length})`], ['alun', `Alunos (${(S.d.alteracoes || []).length})`]);
   if (!opts.some(o => o[0] === S.pend)) S.pend = 'sem';
-  el.append(h('h1', {}, 'Pendentes'), h('div', { class: 'seg', style: 'flex-wrap:wrap' }, ...opts.map(([v, l]) => h('button', { class: S.pend === v ? 'on' : '', style: 'font-size:13.5px;padding:0 6px', onclick: () => { S.pend = v; render(); } }, l))), h('div', { style: 'height:14px' }),
+  el.append(h('h1', {}, 'Pendentes'), pagAvisosPend() || '', h('div', { class: 'seg', style: 'flex-wrap:wrap' }, ...opts.map(([v, l]) => h('button', { class: S.pend === v ? 'on' : '', style: 'font-size:13.5px;padding:0 6px', onclick: () => { S.pend = v; render(); } }, l))), h('div', { style: 'height:14px' }),
     S.pend === 'sem' ? viewOutras() : S.pend === 'assin' ? viewAssin() : S.pend === 'fotos' ? viewFotos() : S.pend === 'alun' ? viewAlteracoes() : viewAprov());
   return el;
 }
@@ -3104,29 +3113,160 @@ async function aulaModal(x, reload) {
         } }, 'Anular aula'));
     } }, 'Anular esta aula'), ...(gest ? [elimBtn] : []));
 }
+/* 2.69: relatórios de pagamento com n.º (PG-0001), estado (pendente / pago / anulado) e versões do PDF */
+const PAG_EST = { pendente: ['Pendente', 'chip warn'], pago: ['Pago', 'chip ok'], anulado: ['Anulado', 'chip bad'] };
+const eur = n => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2).replace('.', ',') + ' €';
+const mesTxt = ym => `${MESES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
+function pagPdfSheet(titulo, url, txt) {
+  if (!url) { toast(titulo + ' ✓'); return; }
+  openSheet(titulo, h('p', { class: 'mut', style: 'margin-top:0' }, txt || 'O PDF foi gerado e está guardado no Drive.'), h('a', { class: 'btn primary', href: url, target: '_blank', rel: 'noopener' }, 'Abrir o PDF para imprimir'));
+}
+async function pagAcao(fn, okTxt, done) {
+  try { const r = await fn(); pagPdfSheet(okTxt, r && r.url); if (done) done(); return r; }
+  catch (e) { toast(e.server ? e.message : 'Sem ligação.'); }
+}
+function pagMotivo(titulo, texto, rotulo, fn, okTxt, done) {
+  const m = h('textarea', { class: 'in', placeholder: 'Motivo' });
+  const s = openSheet(titulo, h('p', { class: 'mut', style: 'margin-top:0' }, texto), m,
+    h('button', { class: 'btn bad', style: 'margin-top:12px', onclick: async e => {
+      if (m.value.trim().length < 3) { toast('Escreve o motivo.'); return; }
+      e.currentTarget.disabled = true; s.close(); await pagAcao(() => fn(m.value.trim()), okTxt, done);
+    } }, rotulo));
+}
+function pagPagarModal(r, done) {
+  const d = h('input', { class: 'in', type: 'date', value: today() });
+  const f = h('select', { class: 'in' }, ...['transferência', 'MB Way', 'numerário', 'cheque'].map(x => h('option', { value: x }, x)));
+  const ref = h('input', { class: 'in', placeholder: 'Referência (opcional, ex.: n.º da transferência)' });
+  const s = openSheet(`Marcar ${r.id} como pago`, h('p', { class: 'mut', style: 'margin-top:0' }, `${r.nome} · ${mesTxt(r.ym)} · ${eur(r.falta || r.total)}`),
+    h('label', { class: 'l' }, 'Data do pagamento'), d, h('label', { class: 'l' }, 'Forma'), f, h('label', { class: 'l' }, 'Referência'), ref,
+    h('button', { class: 'btn ok', style: 'margin-top:12px', onclick: async e => {
+      e.currentTarget.disabled = true; s.close();
+      await pagAcao(() => API.pagPagar(r.id, { data: d.value, forma: f.value, ref: ref.value }), `${r.id} marcado como pago`, done);
+    } }, 'Confirmar pagamento'));
+}
+async function pagEditarModal(r, done) {
+  const rem = {}, add = {}, cand = h('div', {}, h('p', { class: 'mut cap' }, 'A procurar aulas por pagar…'));
+  const linha = (a, set, rot) => h('label', { class: 'row', style: 'gap:10px;cursor:pointer' }, h('input', { type: 'checkbox', onchange: e => { set[a.aula_id] = e.target.checked; } }),
+    h('div', { class: 'grow' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${a.local}`, a.outroMes ? h('span', { class: 'chip', style: 'margin-left:6px' }, 'outro mês') : null, a.invalida ? h('span', { class: 'chip bad', style: 'margin-left:6px' }, 'anulada/alterada') : null), h('span', { class: 'mut cap' }, rot));
+  const s = openSheet(`Editar ${r.id}`, h('p', { class: 'mut', style: 'margin-top:0' }, `${r.nome} · ${mesTxt(r.ym)} · versão ${r.versao}. Ao guardar, é criada a versão ${r.versao + 1} do PDF, que é preciso imprimir outra vez.`),
+    h('b', {}, 'Aulas no relatório'), h('p', { class: 'mut cap', style: 'margin:2px 0 6px' }, 'Marca as que queres retirar.'), ...r.aulas.map(a => linha(a, rem, 'retirar')),
+    h('b', { style: 'display:block;margin-top:14px' }, 'Aulas por pagar'), h('p', { class: 'mut cap', style: 'margin:2px 0 6px' }, 'Marca as que queres acrescentar.'), cand,
+    h('button', { class: 'btn primary', style: 'margin-top:14px', onclick: async e => {
+      const a = Object.keys(add).filter(k => add[k]), b = Object.keys(rem).filter(k => rem[k]);
+      if (!a.length && !b.length) { toast('Não marcaste nenhuma aula.'); return; }
+      e.currentTarget.disabled = true; s.close();
+      await pagAcao(() => API.pagEditar(r.id, a, b), `${r.id} · versão ${r.versao + 1}`, done);
+    } }, 'Guardar nova versão'));
+  try { const c = await API.pagCandidatas(r.id); cand.replaceChildren(...(c.aulas.length ? c.aulas.map(a => linha(a, add, 'acrescentar')) : [h('p', { class: 'mut cap' }, 'Não há aulas por pagar deste professor.')])); }
+  catch (e) { cand.replaceChildren(h('p', { class: 'mut cap' }, e.server ? e.message : 'Sem ligação.')); }
+}
+/* avisos: aula nova num mês com relatório (incluir ou relatório novo) e aula anulada/alterada dentro de um relatório */
+function pagAvisosBox(avisos, podePagar, done) {
+  if (!avisos.length) return null;
+  const grupos = {};
+  avisos.filter(a => a.tipo === 'nova').forEach(a => { const k = a.professor_id + '|' + a.ym; (grupos[k] = grupos[k] || []).push(a); });
+  const novas = Object.keys(grupos).map(k => {
+    const l = grupos[k], a0 = l[0], ids = l.map(x => x.aula_id);
+    return h('div', { class: 'row', style: 'display:block;padding:10px 0' },
+      h('div', {}, h('b', {}, a0.nome), ` · ${l.length} aula(s) nova(s) em ${mesTxt(a0.ym)}: `, l.map(x => fmtShort(x.data) + ' ' + x.hora_inicio).join(', ')),
+      h('p', { class: 'mut cap', style: 'margin:4px 0 8px' }, 'Este mês já tem relatório: ' + a0.relatorios.map(x => `${x.id} (${PAG_EST[x.estado][0].toLowerCase()})`).join(', ') + '. Incluis no relatório (é preciso imprimir outra vez) ou crias um relatório novo?'),
+      h('div', { class: 'tools', style: 'justify-content:flex-start;flex-wrap:wrap;gap:8px' },
+        ...a0.relatorios.map(x => h('button', { class: 'btn small ghost', onclick: async () => {
+          if (x.estado === 'pago' && !(await confirmBox(`Incluir no ${x.id}`, `O ${x.id} já está pago. Volta a ficar pendente, com a diferença por pagar, e é preciso imprimir a nova versão.`, 'Incluir'))) return;
+          await pagAcao(() => API.pagIncluir(ids, x.id), `Incluída(s) no ${x.id}`, done);
+        } }, `Incluir no ${x.id}`)),
+        h('button', { class: 'btn small primary', onclick: () => pagAcao(() => API.pagIncluir(ids, 'novo'), 'Relatório novo criado', done) }, 'Relatório novo')));
+  });
+  const inval = avisos.filter(a => a.tipo === 'invalida').map(a => h('div', { class: 'row', style: 'display:block;padding:10px 0' },
+    h('div', {}, h('b', {}, a.nome), ` · aula de ${fmtShort(a.data)} ${a.hora_inicio} no ${a.pagamento_id}: ${a.motivo}.`),
+    a.estado === 'pendente' ? h('button', { class: 'btn small ghost', style: 'margin-top:6px', onclick: () => pagAcao(() => API.pagEditar(a.pagamento_id, [], [a.aula_id]), `Retirada do ${a.pagamento_id}`, done) }, `Retirar do ${a.pagamento_id}`)
+      : h('p', { class: 'mut cap', style: 'margin:4px 0 0' }, `O ${a.pagamento_id} já está pago. Para corrigir, reverte o pagamento e depois retira a aula.` + (podePagar ? '' : ' (Precisa do acesso ao Financeiro.)'))));
+  return h('div', { style: 'background:var(--warn-l);border-radius:14px;padding:10px 12px;margin:8px 0 12px' }, h('b', {}, `⚠️ Por decidir (${avisos.length})`), ...novas, ...inval);
+}
+function pagRelLinha(r, podePagar, done) {
+  const [et, ec] = PAG_EST[r.estado] || [r.estado, 'chip'];
+  const acoes = [];
+  if (r.pdf_url) acoes.push(h('a', { class: 'btn small ghost', href: r.pdf_url, target: '_blank', rel: 'noopener' }, 'Abrir PDF'));
+  if (r.estado === 'pendente') {
+    acoes.push(h('button', { class: 'btn small ghost', onclick: () => pagEditarModal(r, done) }, 'Editar aulas'));
+    if (podePagar) acoes.push(h('button', { class: 'btn small ok', onclick: () => pagPagarModal(r, done) }, 'Marcar como pago'));
+    if (!(r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Anular ${r.id}`, 'O relatório fica anulado e as aulas voltam a ficar por pagar. O PDF passa a dizer ANULADO.', 'Anular relatório', m => API.pagAnular(r.id, m), `${r.id} anulado`, done) }, 'Anular'));
+  }
+  if (podePagar && (r.estado === 'pago' || r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Reverter pagamento de ${r.id}`, 'O relatório volta a pendente e o pagamento registado é apagado (fica no registo de alterações).', 'Reverter pagamento', m => API.pagReverter(r.id, m), 'Pagamento revertido', done) }, 'Reverter pagamento'));
+  const info = [`versão ${r.versao}`, `${r.n_aulas} aula(s) · ${durTxt(r.minutos)} · ${eur(r.valor_aula)} por aula`];
+  if (r.estado === 'pago') info.push(`pago a ${fmtShort(r.data_pagamento)}${r.forma_pagamento ? ' por ' + r.forma_pagamento : ''}${r.ref_pagamento ? ' (ref. ' + r.ref_pagamento + ')' : ''}`);
+  if (r.estado === 'pendente' && r.total_pago > 0) info.push(`já pago ${eur(r.total_pago)} · falta ${eur(r.falta)}`);
+  if (r.estado === 'anulado') info.push('anulado: ' + r.motivo);
+  return h('details', { class: 'row', style: 'display:block' + (r.estado === 'anulado' ? ';opacity:.6' : '') },
+    h('summary', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, `${r.id} · ${r.nome}`),
+      h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: ec }, et), h('span', {}, r.estado === 'pendente' && r.total_pago > 0 ? 'falta ' + eur(r.falta) : eur(r.total)))),
+    h('p', { class: 'mut cap', style: 'margin:6px 0' }, info.join(' · ')), r.notas ? h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, r.notas) : null,
+    ...r.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' + (a.invalida ? ';color:var(--bad)' : '') }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}` + (a.outroMes ? ' · outro mês' : '') + (a.invalida ? ' · anulada/alterada' : ''))),
+    r.pdfs && r.pdfs.length > 1 ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Versões anteriores: ', ...r.pdfs.filter(x => x.v !== r.versao).map(x => h('a', { href: x.url, target: '_blank', rel: 'noopener', style: 'margin-right:8px' }, 'v' + x.v))) : null,
+    h('div', { class: 'tools', style: 'justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px' }, ...acoes));
+}
 function pagamentosCard(ym) {
   const cab = () => h('summary', { style: 'cursor:pointer;min-height:32px;line-height:32px' }, h('b', { style: 'font-size:16.5px' }, isGestor() ? 'Pagamentos do mês' : 'O meu pagamento do mês')); /* 2.63: secção fechada */
   const box = h('details', { class: 'card', style: 'margin-top:14px' }, cab(), h('p', { class: 'mut' }, 'A carregar…'));
+  const valores = () => h('details', { style: 'margin-top:10px' }, h('summary', { style: 'font-weight:700;padding:6px 0' }, 'Valor por aula de cada professor'),
+    h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, 'Só conta para os relatórios gerados depois de mudar. Os já gerados mantêm o valor.'),
+    ...S.d.professores.filter(p => p.valor_aula !== undefined).map(p => { const inp = h('input', { class: 'in', type: 'number', min: '0', step: '0.5', value: p.valor_aula, style: 'width:100px' }); return h('div', { class: 'row' }, h('div', { class: 'grow' }, p.nome), inp, h('span', {}, '€'), h('button', { class: 'btn small ghost', onclick: async () => { try { await API.setValor(p.id, inp.value); p.valor_aula = Number(inp.value) || 0; toast('Valor guardado ✓'); load(); } catch (e) { toast(e.server ? e.message : 'Sem ligação.'); } } }, 'Guardar')); }));
+  const gerarTudo = () => h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
+    e.currentTarget.disabled = true;
+    try {
+      const g = await API.gerarRelatorios(ym);
+      if (g.demo) { toast('Na versão ligada, os PDFs ficam no Drive e são enviados por email no dia 3.'); return; }
+      openSheet('Relatórios do mês', h('p', { class: 'mut', style: 'margin-top:0' }, 'Foram criados os relatórios que faltavam. Os que já existiam não mudaram.'), h('a', { class: 'btn primary', href: g.resumoUrl, target: '_blank', rel: 'noopener', style: 'margin-bottom:10px' }, 'Resumo de todas as aulas'), ...g.pagamentos.map(x => h('a', { class: 'btn ghost', href: x.url, target: '_blank', rel: 'noopener', style: 'margin-bottom:8px' }, `${x.nome} · ${eur(x.total)}`)));
+      load();
+    } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); } finally { e.currentTarget && (e.currentTarget.disabled = false); }
+  } }, 'Gerar relatórios em falta e resumo do mês');
+  const simples = list => list.length ? list.map(p => h('details', { class: 'row', style: 'display:block' }, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${eur(p.valor)} = ${eur(p.aulas.length * p.valor)}`)),
+    ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`)))) : [h('p', { class: 'mut' }, 'Sem valores a pagar neste mês.')];
   const load = async () => {
+    const aberto = box.open;
+    if (isGestor() && IS_GS) {
+      let r; try { r = await API.pagLista(ym); } catch (e) { box.replaceChildren(cab(), h('p', { class: 'mut' }, e.server ? e.message : 'Sem ligação.')); return; }
+      S.d.pagAvisos = (r.avisos || []).length;
+      const rels = r.relatorios || [], porPagar = r.porPagar || [];
+      box.replaceChildren(...[cab(),
+        pagAvisosBox(r.avisos || [], r.podePagar, load),
+        h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'Relatórios de pagamento deste mês'),
+        ...(rels.length ? rels.map(x => pagRelLinha(x, r.podePagar, load)) : [h('p', { class: 'mut' }, 'Ainda não há relatórios deste mês.')]),
+        porPagar.length ? h('p', { class: 'mut cap', style: 'margin:14px 0 6px' }, 'Aulas por pagar, ainda sem relatório') : null,
+        ...porPagar.map(p => h('div', { class: 'row', style: 'display:block' }, h('details', {}, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${eur(p.valor)} = ${eur(p.aulas.length * p.valor)}`)),
+          ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`))),
+          h('button', { class: 'btn small primary', style: 'margin-top:8px', onclick: e => { e.currentTarget.disabled = true; pagAcao(() => API.pagGerar(p.professor_id, ym), `Relatório de ${p.nome} criado`, load); } }, `Gerar relatório de ${firstName(p.nome)}`))),
+        r.podePagar ? null : h('p', { class: 'mut cap', style: 'margin-top:10px' }, 'Para marcar relatórios como pagos é preciso o acesso ao Financeiro.'),
+        valores(), gerarTudo(),
+        h('p', { class: 'mut cap' }, 'No dia 3 de cada mês, os relatórios do mês anterior são criados automaticamente, com email para os gestores.')].filter(Boolean));
+      box.open = aberto; return;
+    }
     let r; try { r = await API.pagamentos(ym); } catch (e) { box.replaceChildren(cab(), h('p', { class: 'mut' }, 'Sem ligação.')); return; }
-    const list = r.pagamentos || [];
+    const meus = r.relatorios || [];
     box.replaceChildren(...[cab(), h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'aulas válidas'),
-      ...(list.length ? list.map(p => h('details', { class: 'row', style: 'display:block' }, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${p.valor} € = ${p.total} €`)),
-        ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`))))
-        : [h('p', { class: 'mut' }, 'Sem valores a pagar neste mês.')]),
-      isGestor() ? h('details', { style: 'margin-top:10px' }, h('summary', { style: 'font-weight:700;padding:6px 0' }, 'Valor por aula de cada professor'),
-        ...S.d.professores.filter(p => p.valor_aula !== undefined).map(p => { const inp = h('input', { class: 'in', type: 'number', min: '0', step: '0.5', value: p.valor_aula, style: 'width:100px' }); return h('div', { class: 'row' }, h('div', { class: 'grow' }, p.nome), inp, h('span', {}, '€'), h('button', { class: 'btn small ghost', onclick: async () => { try { await API.setValor(p.id, inp.value); p.valor_aula = Number(inp.value) || 0; toast('Valor guardado ✓'); load(); } catch (e) { toast(e.server ? e.message : 'Sem ligação.'); } } }, 'Guardar')); })) : null,
-      isGestor() ? h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
-        e.currentTarget.disabled = true;
-        try {
-          const g = await API.gerarRelatorios(ym);
-          if (g.demo) { toast('Na versão ligada, os PDFs ficam no Drive e são enviados por email no dia 3.'); return; }
-          openSheet('Relatórios gerados', h('a', { class: 'btn primary', href: g.resumoUrl, target: '_blank', rel: 'noopener', style: 'margin-bottom:10px' }, 'Resumo de todas as aulas'), ...g.pagamentos.map(x => h('a', { class: 'btn ghost', href: x.url, target: '_blank', rel: 'noopener', style: 'margin-bottom:8px' }, `Pagamento · ${x.nome} · ${x.total} €`)));
-        } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); } finally { e.currentTarget && (e.currentTarget.disabled = false); }
-      } }, 'Gerar PDFs: resumo e pagamentos') : null,
-      isGestor() ? h('p', { class: 'mut cap' }, 'Gerados também automaticamente no dia 3 de cada mês, com email para os gestores.') : null].filter(Boolean));
+      ...meus.map(x => h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', {}, `Relatório ${x.id}`), h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: (PAG_EST[x.estado] || [])[1] || 'chip' }, x.estado === 'pago' && x.data_pagamento ? 'Pago a ' + fmtShort(x.data_pagamento) : (PAG_EST[x.estado] || [x.estado])[0]), h('span', {}, eur(x.total))))),
+      ...simples(r.pagamentos || []),
+      isGestor() ? valores() : null, isGestor() ? gerarTudo() : null].filter(Boolean));
+    box.open = aberto;
   };
   load(); return box;
+}
+/* 2.69: avisos dos pagamentos nos Pendentes (só gestor) */
+function pagAvisosPend() {
+  if (!isGestor() || !IS_GS || !(S.d.pagAvisos > 0)) return null;
+  return h('div', { class: 'card', style: 'margin-bottom:12px' }, h('div', { class: 'row-between' }, h('b', {}, `💶 Pagamentos aos professores: ${S.d.pagAvisos} aviso(s)`)),
+    h('p', { class: 'mut cap', style: 'margin:4px 0 8px' }, 'Aulas novas em meses que já têm relatório, ou aulas anuladas dentro de um relatório.'),
+    h('button', { class: 'btn small primary', onclick: async () => {
+      const corpo = h('div', {}, h('p', { class: 'mut' }, 'A carregar…'));
+      const s = openSheet('Pagamentos: por decidir', corpo);
+      const carregar = async () => {
+        let r; try { r = await API.pagLista(today().slice(0, 7)); } catch (e) { corpo.replaceChildren(h('p', { class: 'mut' }, e.server ? e.message : 'Sem ligação.')); return; }
+        S.d.pagAvisos = (r.avisos || []).length;
+        corpo.replaceChildren(pagAvisosBox(r.avisos || [], r.podePagar, carregar) || h('p', {}, '🎉 Nada por decidir.'));
+        if (!S.d.pagAvisos) { s.close(); render(); }
+      };
+      carregar();
+    } }, 'Ver e decidir'));
 }
 function sheetHtml(c) {
   const O = '#F1592A', mes = `${MESES[Number(c.ym.slice(5, 7)) - 1].toUpperCase()} - ${c.ym.slice(0, 4)}`;
@@ -3173,7 +3313,7 @@ function applyBoot(r, fresh) {
   S.d = { projetos: r.projetos || [], locais: r.locais || [], grupos: r.grupos || [], professores: r.professores || [], alunos: r.alunos || [], atrib: r.atrib || [], semAulas: r.semAulas || [], calend: r.calend || [], aulas: r.aulas || [], aprovacoes: r.aprovacoes || [], gestao: r.gestao || null };
   ordenaDados();
   S.d.pedidos = r.pedidos || [];
-  S.d.fotosPend = r.fotosPend || []; S.d.alteracoes = r.alteracoes || [];
+  S.d.fotosPend = r.fotosPend || []; S.d.alteracoes = r.alteracoes || []; S.d.pagAvisos = Number(r.pagAvisos) || 0; /* 2.69 */
   S.me = r.me ? Object.assign({}, S.d.professores.find(p => p.id === r.me.id) || {}, r.me) : null;
   lastBoot = Date.now();
   if (fresh) reconcileRecent(r);
@@ -3302,7 +3442,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.68';
+const BUILD = 'v2.69';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
