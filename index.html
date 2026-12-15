@@ -2247,7 +2247,7 @@ const GE = {
     fields: () => [
       { k: 'nome', l: 'Nome' },
       { k: 'email', l: 'Email', type: 'email', help: 'Professores e gestores entram com a conta Google deste email. Funcionários: opcional (sem email, recebem os pedidos só por WhatsApp).' },
-      { k: 'telefone', l: 'Telemóvel (funcionários)', type: 'tel', help: 'Para pedir a assinatura por WhatsApp, já com o número.' },
+      { k: 'telefone', l: 'Telemóvel', type: 'tel', help: 'Para os pedidos por WhatsApp já com o número: assinatura das aulas (funcionários), assinatura da Direção e confirmação de pagamento (professores).' },
       { k: 'data_nascimento', l: 'Data de nascimento', type: 'date', help: 'Só o gestor vê. Serve para os próximos aniversários no ecrã Hoje.' },
       { k: 'papel', l: 'Função', type: 'select', opts: () => [['professor', 'Professor'], ['gestor', 'Gestor'], ['funcionario', 'Funcionário da instituição']], def: 'professor' },
       { k: 'locais', l: 'Local (só para funcionários)', type: 'select', opts: () => [['', '—'], ...S.d.locais.map(l => [l.id, l.nome + ' · ' + ((projById(l.projeto_id) || {}).nome || '')])], def: '', help: 'O funcionário só vê e assina as aulas deste local.' },
@@ -3203,6 +3203,19 @@ async function renderDirecao(tk) {
   corpo.replaceChildren(h('p', { style: 'margin-top:0' }, `Olá ${firstName(r.nome)}! Estes relatórios de pagamento aos professores já foram pagos. Confirme e assine pela Direção.`),
     h('div', { class: 'card' }, dirAssinarUI(r.itens, (ids, sig) => API.dirAssinarTok(tk, ids, sig), n => corpo.replaceChildren(h('div', { class: 'card', style: 'text-align:center' }, h('p', { style: 'font-size:20px;margin:0' }, '✅ Obrigado!'), h('p', { class: 'mut' }, `${n} relatório(s) assinado(s). Pode fechar esta página.`))))));
 }
+/* 2.72: pedir ao professor, por WhatsApp, que confirme na app que recebeu */
+function pedirRecebiModal(r) {
+  const lista = (S.d.gestao && S.d.gestao.professores) || S.d.professores, p = lista.find(x => x.id === r.professor_id) || {};
+  const tel = h('input', { class: 'in', type: 'tel', inputmode: 'tel', placeholder: 'Telemóvel (ex.: 912 345 678)', value: p.telefone || '' });
+  const link = 'https://evidencias.sgartes.pt/#pag=' + r.ym;
+  const msg = `Olá ${firstName(r.nome)}! O teu pagamento de ${mesTxt(r.ym)} (${r.id}), de ${eur(r.total)}, já foi feito${r.data_pagamento ? ' a ' + fmtShort(r.data_pagamento) : ''}${r.forma_pagamento ? ' por ' + r.forma_pagamento : ''}. Podes confirmar na app que recebeste? Abre aqui: ${link} e carrega em «Confirmar que recebi». Obrigado! SGArtes`;
+  const ta = h('textarea', { class: 'in', style: 'min-height:130px' }); ta.value = msg;
+  openSheet('Pedir confirmação ao professor', h('p', { class: 'mut', style: 'margin-top:0' }, `${r.nome} · ${r.id} · ${eur(r.total)}. O professor entra com a conta dele e assina em «O meu pagamento do mês».`),
+    h('label', { class: 'l' }, 'Telemóvel'), tel, p.telefone ? null : h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Para não teres de escrever o número da próxima vez, acrescenta-o na ficha do professor (Gestão → Professores → Telemóvel).'),
+    h('label', { class: 'l' }, 'Mensagem'), ta,
+    h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: () => { const nn = telWa(tel.value); window.open('https://wa.me/' + (nn.length >= 11 ? nn : '') + '?text=' + encodeURIComponent(ta.value), '_blank'); } }, '📲 Abrir WhatsApp com a mensagem'),
+    h('button', { class: 'btn ghost', style: 'margin-top:8px', onclick: async () => { toast((await copyText(ta.value)) ? 'Mensagem copiada ✓' : 'Não consegui copiar.'); } }, 'Copiar a mensagem'));
+}
 function pagRecebiModal(x, done) {
   let sig = null; const pad = makePad(null, v => { sig = v; });
   const s = openSheet(`Confirmar que recebi · ${x.id}`, h('p', { class: 'mut', style: 'margin-top:0' }, `Confirmo que recebi ${eur(x.total)}${x.data_pagamento ? ', pago a ' + fmtShort(x.data_pagamento) : ''}${x.forma_pagamento ? ' por ' + x.forma_pagamento : ''}.`),
@@ -3296,6 +3309,7 @@ function pagRelLinha(r, podePagar, done) {
     if (podePagar) acoes.push(h('button', { class: 'btn small ok', onclick: () => pagPagarModal(r, done) }, 'Marcar como pago'));
     if (!(r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Anular ${r.id}`, 'O relatório fica anulado e as aulas voltam a ficar por pagar. O PDF passa a dizer ANULADO.', 'Anular relatório', m => API.pagAnular(r.id, m), `${r.id} anulado`, done) }, 'Anular'));
   }
+  if (r.estado === 'pago' && !r.rec) acoes.push(h('button', { class: 'btn small ghost', onclick: () => pedirRecebiModal(r) }, '📲 Pedir ao professor por WhatsApp')); /* 2.72 */
   if (r.estado === 'pago' && !r.dir && S.me && S.me.direcao === 'sim') acoes.push(h('button', { class: 'btn small primary', onclick: () => dirAppModal(done) }, 'Assinar pela Direção'));
   if (podePagar && (r.estado === 'pago' || r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Reverter pagamento de ${r.id}`, 'O relatório volta a pendente e o pagamento registado é apagado (fica no registo de alterações).', 'Reverter pagamento', m => API.pagReverter(r.id, m), 'Pagamento revertido', done) }, 'Reverter pagamento'));
   const vs = r.valores || [r.valor_aula], misto = vs.length > 1;
@@ -3353,12 +3367,13 @@ function pagamentosCard(ym) {
     const meus = r.relatorios || [];
     if (!isGestor() && !meus.length && !(r.pagamentos || []).length) { box.replaceChildren(); box.style.display = 'none'; return; } /* 2.70: quem não recebe (0 €) não vê o cartão */
     box.style.display = '';
+    const abrir = !!S.abrirPag; S.abrirPag = false; if (abrir) setTimeout(() => { try { box.scrollIntoView({ behavior: 'smooth', block: 'start' }); } catch (e) { } }, 300); /* 2.72: link #pag= */
     box.replaceChildren(...[cab(), h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'aulas válidas'),
       ...meus.map(x => h('div', { class: 'row', style: 'display:block' }, h('div', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px' }, h('span', {}, `Relatório ${x.id}`), h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: (PAG_EST[x.estado] || [])[1] || 'chip' }, x.estado === 'pago' && x.data_pagamento ? 'Pago a ' + fmtShort(x.data_pagamento) : (PAG_EST[x.estado] || [x.estado])[0]), h('span', {}, eur(x.total)))),
         x.estado === 'pago' ? (x.recebido ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, '✓ Confirmaste que recebeste.') : h('button', { class: 'btn small ok', style: 'margin-top:8px', onclick: () => pagRecebiModal(x, load) }, `Confirmar que recebi ${eur(x.total)}`)) : null)),
       ...simples(r.pagamentos || []),
       isGestor() ? valores() : null, isGestor() ? gerarTudo() : null].filter(Boolean));
-    box.open = aberto;
+    box.open = aberto || abrir;
   };
   load(); return box;
 }
@@ -3530,6 +3545,8 @@ async function main() {
   S.collapse = await kv.get('collapse', {}); S.queue = await kv.get('queue', []); S.recent = await kv.get('recent', []); S.alunosOk = await kv.get('alunosOk', []);
   if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) { if (!IS_GS && !DEMO) DEMO = (await kv.get('demo', null)) || seedDemo(); if (IS_GS) TOKEN = await kv.get('token', ''); renderConvite(location.hash.slice(6)); return; } /* 2.49; 2.52: com sessão da equipa o servidor recusa */
   if (IS_GS && /^#direcao=[a-f0-9]{40}$/.test(location.hash)) { renderDirecao(location.hash.slice(9)); return; } /* 2.71 */
+  const mPag = /^#pag=(\d{4}-\d{2})$/.exec(location.hash); /* 2.72: link do pedido de confirmação de pagamento */
+  if (mPag) { S.tab = 'reg'; S.reg.ym = mPag[1]; S.reg.all = false; S.abrirPag = true; if (!IS_GS || await kv.get('token', '')) { try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { } } }
   if (IS_GS && /^#entrar=/.test(location.hash)) {
     /* 2.36: link de entrada do funcionário (enviado pelo gestor por WhatsApp) */
     const tk = location.hash.slice(8); try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { }
@@ -3559,7 +3576,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.71';
+const BUILD = 'v2.72';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
