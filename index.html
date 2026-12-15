@@ -669,6 +669,10 @@ const API = {
   async pagAnular(id, motivo) { if (IS_GS) return gs('apiPagAnular', id, motivo); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async pagPagar(id, dados) { if (IS_GS) return gs('apiPagPagar', id, dados); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async pagReverter(id, motivo) { if (IS_GS) return gs('apiPagReverter', id, motivo); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  /* 2.70: valores por local (exceções ao valor geral do professor) */
+  async valoresLista() { if (IS_GS) return gs('apiValoresLista'); return { ok: true, valores: [] }; },
+  async valorSave(o) { if (IS_GS) return gs('apiValorSave', o); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
+  async valorDel(id) { if (IS_GS) return gs('apiValorDel', id); throw Object.assign(new Error('Só na versão ligada.'), { server: true }); },
   async gerarRelatorios(ym) { if (IS_GS) return gs('apiGerarRelatorios', ym); return { ok: true, demo: true, resumoUrl: '', pagamentos: [] }; },
   async banner(pid) { if (IS_GS) return gs('apiBanner', pid); return { ok: true, banner: demoBanner() }; },
   async adminSave(tabela, obj) {
@@ -2240,7 +2244,7 @@ const GE = {
       { k: 'data_nascimento', l: 'Data de nascimento', type: 'date', help: 'Só o gestor vê. Serve para os próximos aniversários no ecrã Hoje.' },
       { k: 'papel', l: 'Função', type: 'select', opts: () => [['professor', 'Professor'], ['gestor', 'Gestor'], ['funcionario', 'Funcionário da instituição']], def: 'professor' },
       { k: 'locais', l: 'Local (só para funcionários)', type: 'select', opts: () => [['', '—'], ...S.d.locais.map(l => [l.id, l.nome + ' · ' + ((projById(l.projeto_id) || {}).nome || '')])], def: '', help: 'O funcionário só vê e assina as aulas deste local.' },
-      { k: 'valor_aula', l: 'Valor por aula (€)', type: 'number', help: 'Vazio = valor padrão.' },
+      { k: 'valor_aula', l: 'Valor por aula (€)', type: 'number', help: 'Valor geral. Vazio = valor padrão. 0 = não recebe: não aparece nos pagamentos. Para um valor diferente num local, usa «Valores diferentes por local» (depois de guardar).' },
       { k: 'financeiro', l: 'Acesso ao Financeiro?', type: 'select', opts: SIMNAO, def: 'nao', help: 'Só conta para gestores. Quem tiver «Sim» vê e regista as faturas dos projetos (Gestão → Projetos → 💶 Financeiro).' },
       { k: 'ativo', l: 'Ativo?', type: 'select', opts: SIMNAO, def: 'sim', help: 'Inativo: deixa de poder entrar. Não se apaga nada.' }]
   },
@@ -2292,7 +2296,8 @@ function geForm(sec, it, opt) {
   const del = it ? h('button', { class: 'btn bad', style: 'margin-top:10px', onclick: () => eliminarEntModal(sec, it, s) }, 'Eliminar…') : null;
   const arq = sec === 'projetos' && it && (it.estado === 'relatorio_entregue' || it.estado === 'encerrado') ? h('button', { class: 'btn ghost', style: 'margin-top:10px', onclick: () => arquivoProjetoModal(it.id) }, 'Arquivo completo (ZIP)…') : null;
   const ban = sec === 'locais' && it ? h('button', { class: 'btn ghost', style: 'margin-top:10px', onclick: () => openSheet('Banner · ' + it.nome, bannerLocalCard(it)) }, '🖼️ Banner deste local…') : null;
-  const s = openSheet(it ? 'Editar' : spec.novo, ...body, banNovo, err, save, ban, arq, del);
+  const vloc = sec === 'professores' && it && it.papel !== 'funcionario' ? h('button', { class: 'btn ghost', style: 'margin-top:10px', onclick: () => valoresLocalModal(it) }, '💶 Valores diferentes por local…') : null; /* 2.70 */
+  const s = openSheet(it ? 'Editar' : spec.novo, ...body, banNovo, err, save, vloc, ban, arq, del);
 }
 /* ---------- 2.32: BANNER POR LOCAL ---------- */
 function bannersLocaisModal() {
@@ -3114,6 +3119,31 @@ async function aulaModal(x, reload) {
     } }, 'Anular esta aula'), ...(gest ? [elimBtn] : []));
 }
 /* 2.69: relatórios de pagamento com n.º (PG-0001), estado (pendente / pago / anulado) e versões do PDF */
+/* 2.70: valores por local de um professor (exceções com data «a partir de») */
+async function valoresLocalModal(prof, done) {
+  const lista = h('div', {}, h('p', { class: 'mut cap' }, 'A carregar…'));
+  const locs = S.d.locais.slice().sort((a, b) => ptCmp(a.nome, b.nome));
+  const loc = h('select', { class: 'in' }, h('option', { value: '' }, 'Escolhe o local…'), ...locs.map(l => h('option', { value: l.id }, l.nome + ((projById(l.projeto_id) || {}).nome ? ' · ' + projById(l.projeto_id).nome : ''))));
+  const val = h('input', { class: 'in', type: 'number', min: '0', step: '0.5', placeholder: 'Valor por aula (€)' });
+  const desde = h('input', { class: 'in', type: 'date', value: today() });
+  const carregar = async () => {
+    let r; try { r = await API.valoresLista(); } catch (e) { lista.replaceChildren(h('p', { class: 'mut cap' }, e.server ? e.message : 'Sem ligação.')); return; }
+    const l = (r.valores || []).filter(x => x.professor_id === prof.id);
+    lista.replaceChildren(...(l.length ? l.map(x => h('div', { class: 'row' }, h('div', { class: 'grow' }, h('b', {}, x.local), h('div', { class: 'mut cap' }, `${eur(x.valor)} por aula · a partir de ${fmtShort(x.desde)}`)),
+      h('button', { class: 'btn small ghost', style: 'color:var(--bad)', 'aria-label': 'Apagar', onclick: async () => {
+        if (!(await confirmBox('Apagar valor', `${x.local}: ${eur(x.valor)} a partir de ${fmtShort(x.desde)}. As aulas deste local voltam ao valor geral (os relatórios já feitos não mudam).`, 'Apagar'))) return;
+        try { await API.valorDel(x.id); toast('Apagado ✓'); carregar(); if (done) done(); } catch (e) { toast(e.server ? e.message : 'Sem ligação.'); }
+      } }, '✕'))) : [h('p', { class: 'mut cap' }, 'Sem valores diferentes. Em todos os locais conta o valor geral.')]));
+  };
+  openSheet('Valores por local · ' + prof.nome, h('p', { class: 'mut', style: 'margin-top:0' }, `Valor geral: ${prof.valor_aula === '' || prof.valor_aula === undefined ? 'valor padrão' : eur(prof.valor_aula)} por aula. Aqui ficam os locais onde recebe outro valor, a partir de uma data. Os relatórios já feitos não mudam.`), lista,
+    h('b', { style: 'display:block;margin-top:14px' }, 'Acrescentar ou alterar'), h('label', { class: 'l' }, 'Local'), loc, h('label', { class: 'l' }, 'Valor por aula (€)'), val, h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, '0 = neste local não recebe.'), h('label', { class: 'l' }, 'A partir de'), desde,
+    h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
+      if (!loc.value) { toast('Escolhe o local.'); return; } if (val.value === '') { toast('Escreve o valor.'); return; }
+      e.currentTarget.disabled = true; const b = e.currentTarget;
+      try { await API.valorSave({ professor_id: prof.id, local_id: loc.value, valor: val.value, desde: desde.value }); toast('Valor guardado ✓'); val.value = ''; loc.value = ''; carregar(); if (done) done(); } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); } finally { b.disabled = false; }
+    } }, 'Guardar valor neste local'));
+  carregar();
+}
 const PAG_EST = { pendente: ['Pendente', 'chip warn'], pago: ['Pago', 'chip ok'], anulado: ['Anulado', 'chip bad'] };
 const eur = n => (Math.round((Number(n) || 0) * 100) / 100).toFixed(2).replace('.', ',') + ' €';
 const mesTxt = ym => `${MESES[Number(ym.slice(5, 7)) - 1]} ${ym.slice(0, 4)}`;
@@ -3193,7 +3223,8 @@ function pagRelLinha(r, podePagar, done) {
     if (!(r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Anular ${r.id}`, 'O relatório fica anulado e as aulas voltam a ficar por pagar. O PDF passa a dizer ANULADO.', 'Anular relatório', m => API.pagAnular(r.id, m), `${r.id} anulado`, done) }, 'Anular'));
   }
   if (podePagar && (r.estado === 'pago' || r.total_pago > 0)) acoes.push(h('button', { class: 'btn small ghost', style: 'color:var(--bad)', onclick: () => pagMotivo(`Reverter pagamento de ${r.id}`, 'O relatório volta a pendente e o pagamento registado é apagado (fica no registo de alterações).', 'Reverter pagamento', m => API.pagReverter(r.id, m), 'Pagamento revertido', done) }, 'Reverter pagamento'));
-  const info = [`versão ${r.versao}`, `${r.n_aulas} aula(s) · ${durTxt(r.minutos)} · ${eur(r.valor_aula)} por aula`];
+  const vs = r.valores || [r.valor_aula], misto = vs.length > 1;
+  const info = [`versão ${r.versao}`, `${r.n_aulas} aula(s) · ${durTxt(r.minutos)} · ` + (misto ? 'valores por local (' + vs.map(eur).join(', ') + ')' : `${eur(vs[0])} por aula`)];
   if (r.estado === 'pago') info.push(`pago a ${fmtShort(r.data_pagamento)}${r.forma_pagamento ? ' por ' + r.forma_pagamento : ''}${r.ref_pagamento ? ' (ref. ' + r.ref_pagamento + ')' : ''}`);
   if (r.estado === 'pendente' && r.total_pago > 0) info.push(`já pago ${eur(r.total_pago)} · falta ${eur(r.falta)}`);
   if (r.estado === 'anulado') info.push('anulado: ' + r.motivo);
@@ -3201,16 +3232,16 @@ function pagRelLinha(r, podePagar, done) {
     h('summary', { style: 'display:flex;justify-content:space-between;align-items:center;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, `${r.id} · ${r.nome}`),
       h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: ec }, et), h('span', {}, r.estado === 'pendente' && r.total_pago > 0 ? 'falta ' + eur(r.falta) : eur(r.total)))),
     h('p', { class: 'mut cap', style: 'margin:6px 0' }, info.join(' · ')), r.notas ? h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, r.notas) : null,
-    ...r.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' + (a.invalida ? ';color:var(--bad)' : '') }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}` + (a.outroMes ? ' · outro mês' : '') + (a.invalida ? ' · anulada/alterada' : ''))),
+    ...r.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' + (a.invalida ? ';color:var(--bad)' : '') }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}` + (misto ? ' · ' + eur(a.valor) : '') + (a.outroMes ? ' · outro mês' : '') + (a.invalida ? ' · anulada/alterada' : ''))),
     r.pdfs && r.pdfs.length > 1 ? h('p', { class: 'mut cap', style: 'margin:6px 0 0' }, 'Versões anteriores: ', ...r.pdfs.filter(x => x.v !== r.versao).map(x => h('a', { href: x.url, target: '_blank', rel: 'noopener', style: 'margin-right:8px' }, 'v' + x.v))) : null,
     h('div', { class: 'tools', style: 'justify-content:flex-start;flex-wrap:wrap;gap:8px;margin-top:8px' }, ...acoes));
 }
 function pagamentosCard(ym) {
   const cab = () => h('summary', { style: 'cursor:pointer;min-height:32px;line-height:32px' }, h('b', { style: 'font-size:16.5px' }, isGestor() ? 'Pagamentos do mês' : 'O meu pagamento do mês')); /* 2.63: secção fechada */
-  const box = h('details', { class: 'card', style: 'margin-top:14px' }, cab(), h('p', { class: 'mut' }, 'A carregar…'));
+  const box = h('details', { class: 'card', style: 'margin-top:14px' + (isGestor() ? '' : ';display:none') }, cab(), h('p', { class: 'mut' }, 'A carregar…'));
   const valores = () => h('details', { style: 'margin-top:10px' }, h('summary', { style: 'font-weight:700;padding:6px 0' }, 'Valor por aula de cada professor'),
-    h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, 'Só conta para os relatórios gerados depois de mudar. Os já gerados mantêm o valor.'),
-    ...S.d.professores.filter(p => p.valor_aula !== undefined).map(p => { const inp = h('input', { class: 'in', type: 'number', min: '0', step: '0.5', value: p.valor_aula, style: 'width:100px' }); return h('div', { class: 'row' }, h('div', { class: 'grow' }, p.nome), inp, h('span', {}, '€'), h('button', { class: 'btn small ghost', onclick: async () => { try { await API.setValor(p.id, inp.value); p.valor_aula = Number(inp.value) || 0; toast('Valor guardado ✓'); load(); } catch (e) { toast(e.server ? e.message : 'Sem ligação.'); } } }, 'Guardar')); }));
+    h('p', { class: 'mut cap', style: 'margin:0 0 6px' }, 'Valor geral de cada professor. 0 = não recebe. «Valores por local» para um valor diferente num local, a partir de uma data. Só conta para os relatórios feitos depois; os já feitos mantêm o valor.'),
+    ...S.d.professores.filter(p => p.valor_aula !== undefined).map(p => { const inp = h('input', { class: 'in', type: 'number', min: '0', step: '0.5', value: p.valor_aula, style: 'width:100px' }); return h('div', { class: 'row' }, h('div', { class: 'grow' }, p.nome, IS_GS ? h('button', { class: 'link', style: 'display:block;font-size:13px;padding:2px 0', onclick: () => valoresLocalModal(p, load) }, 'Valores por local…') : null), inp, h('span', {}, '€'), h('button', { class: 'btn small ghost', onclick: async () => { try { await API.setValor(p.id, inp.value); p.valor_aula = Number(inp.value) || 0; toast('Valor guardado ✓'); load(); } catch (e) { toast(e.server ? e.message : 'Sem ligação.'); } } }, 'Guardar')); }));
   const gerarTudo = () => h('button', { class: 'btn primary', style: 'margin-top:12px', onclick: async e => {
     e.currentTarget.disabled = true;
     try {
@@ -3220,8 +3251,8 @@ function pagamentosCard(ym) {
       load();
     } catch (err) { toast(err.server ? err.message : 'Sem ligação.'); } finally { e.currentTarget && (e.currentTarget.disabled = false); }
   } }, 'Gerar relatórios em falta e resumo do mês');
-  const simples = list => list.length ? list.map(p => h('details', { class: 'row', style: 'display:block' }, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${eur(p.valor)} = ${eur(p.aulas.length * p.valor)}`)),
-    ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`)))) : [h('p', { class: 'mut' }, 'Sem valores a pagar neste mês.')];
+  const simples = list => list.length ? list.map(p => { const tot = p.total !== undefined ? p.total : p.aulas.length * p.valor; return h('details', { class: 'row', style: 'display:block' }, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} aula(s) = ${eur(tot)}`)),
+    ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}` + (a.valor !== undefined ? ' · ' + eur(a.valor) : '')))); }) : [h('p', { class: 'mut' }, 'Sem valores a pagar neste mês.')];
   const load = async () => {
     const aberto = box.open;
     if (isGestor() && IS_GS) {
@@ -3233,8 +3264,8 @@ function pagamentosCard(ym) {
         h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'Relatórios de pagamento deste mês'),
         ...(rels.length ? rels.map(x => pagRelLinha(x, r.podePagar, load)) : [h('p', { class: 'mut' }, 'Ainda não há relatórios deste mês.')]),
         porPagar.length ? h('p', { class: 'mut cap', style: 'margin:14px 0 6px' }, 'Aulas por pagar, ainda sem relatório') : null,
-        ...porPagar.map(p => h('div', { class: 'row', style: 'display:block' }, h('details', {}, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} × ${eur(p.valor)} = ${eur(p.aulas.length * p.valor)}`)),
-          ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local}`))),
+        ...porPagar.map(p => h('div', { class: 'row', style: 'display:block' }, h('details', {}, h('summary', { style: 'display:flex;justify-content:space-between;gap:8px;cursor:pointer;font-weight:700' }, h('span', {}, p.nome), h('span', {}, `${p.aulas.length} aula(s) = ${eur(p.total)}`)),
+          ...p.aulas.map(a => h('div', { class: 'mut cap', style: 'padding:3px 0' }, `${fmtShort(a.data)} · ${a.hora_inicio}–${a.hora_fim} · ${durTxt(a.duracao_min)} · ${a.local} · ${eur(a.valor)}`))),
           h('button', { class: 'btn small primary', style: 'margin-top:8px', onclick: e => { e.currentTarget.disabled = true; pagAcao(() => API.pagGerar(p.professor_id, ym), `Relatório de ${p.nome} criado`, load); } }, `Gerar relatório de ${firstName(p.nome)}`))),
         r.podePagar ? null : h('p', { class: 'mut cap', style: 'margin-top:10px' }, 'Para marcar relatórios como pagos é preciso o acesso ao Financeiro.'),
         valores(), gerarTudo(),
@@ -3243,6 +3274,8 @@ function pagamentosCard(ym) {
     }
     let r; try { r = await API.pagamentos(ym); } catch (e) { box.replaceChildren(cab(), h('p', { class: 'mut' }, 'Sem ligação.')); return; }
     const meus = r.relatorios || [];
+    if (!isGestor() && !meus.length && !(r.pagamentos || []).length) { box.replaceChildren(); box.style.display = 'none'; return; } /* 2.70: quem não recebe (0 €) não vê o cartão */
+    box.style.display = '';
     box.replaceChildren(...[cab(), h('p', { class: 'mut cap', style: 'margin:6px 0' }, 'aulas válidas'),
       ...meus.map(x => h('div', { class: 'row', style: 'justify-content:space-between' }, h('span', {}, `Relatório ${x.id}`), h('span', { style: 'display:flex;gap:6px;align-items:center' }, h('span', { class: (PAG_EST[x.estado] || [])[1] || 'chip' }, x.estado === 'pago' && x.data_pagamento ? 'Pago a ' + fmtShort(x.data_pagamento) : (PAG_EST[x.estado] || [x.estado])[0]), h('span', {}, eur(x.total))))),
       ...simples(r.pagamentos || []),
@@ -3442,7 +3475,7 @@ async function main() {
 }
 window.addEventListener('hashchange', () => { if (/^#rgpd=[a-f0-9]{20}$/.test(location.hash)) location.reload(); }); /* 2.49 */
 if (IS_GS && 'serviceWorker' in navigator) { try { navigator.serviceWorker.register('sw.js').catch(() => { }); } catch (e) { } }
-const BUILD = 'v2.69';
+const BUILD = 'v2.70';
 let updShown = false;
 async function checkUpdate() {
   if (updShown || !navigator.onLine) return;
